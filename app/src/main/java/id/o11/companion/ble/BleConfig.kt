@@ -10,10 +10,12 @@ import java.util.UUID
  * the watch. They are intentionally null until then: the transport refuses
  * to guess a profile and fail mysteriously mid-connection.
  *
- * Candidate 128-bit UUIDs seen as strings in FitCloudPro (unattributed —
- * may belong to the RealSil audio SDK rather than the watch):
- * 000001ff-, 000002fd-, 00006287-, 00006387-, 00006487-, 00006587-,
- * 00009966-, 0000aa55-, 0000d0ff- all with suffix -3c17-d293-8e48-14fe2e4da212.
+ * The vendor 128-bit UUIDs found in FitCloudPro (suffix
+ * -3c17-d293-8e48-14fe2e4da212, classes `ia.f`/`ia.k`/`oa.d` in classes3.dex,
+ * plus standard FFD3/FFD4/FFD5/FFD8 in `oa.e`/`ka.e`) belong to the RealSil
+ * BES audio profile hierarchy — do NOT use them for the watch. The watch
+ * connector (`ud.b`) holds a single discovered BluetoothGattCharacteristic;
+ * its concrete UUIDs still need the phase-0 capture.
  */
 object BleConfig {
     val SERVICE_UUID: UUID? = null
