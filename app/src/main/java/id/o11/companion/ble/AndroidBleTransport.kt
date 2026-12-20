@@ -1,0 +1,238 @@
+package id.o11.companion.ble
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import id.o11.protocol.BleTransport
+import id.o11.protocol.ConnectionState
+import id.o11.protocol.DeviceCandidate
+import id.o11.protocol.Frame
+import id.o11.protocol.FrameParser
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * Android GATT transport. Skeleton-grade on purpose:
+ * - scan / connect / discover / MTU / chunked write / notification intake work,
+ * - but the concrete service/characteristic UUIDs come from [BleConfig]
+ *   (phase 0 capture), and connect() fails loudly while they are unset.
+ */
+@SuppressLint("MissingPermission")
+class AndroidBleTransport(private val context: Context) : BleTransport {
+
+    private val bluetoothManager =
+        context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager?
+    private val adapter get() = bluetoothManager?.adapter
+
+    private val _state = MutableStateFlow(ConnectionState.NO_DEVICE)
+    override val state: StateFlow<ConnectionState> = _state.asStateFlow()
+
+    private val _incoming = MutableSharedFlow<Frame>(extraBufferCapacity = 64)
+    override val incomingFrames: SharedFlow<Frame> = _incoming.asSharedFlow()
+
+    private val parser = FrameParser()
+    private val writeMutex = Mutex()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var gatt: BluetoothGatt? = null
+    private var writeCharacteristic: BluetoothGattCharacteristic? = null
+    private var mtu: Int = 23
+    private var connectContinuation: CancellableContinuation<Unit>? = null
+
+    override suspend fun scanOnce(timeoutMs: Long): List<DeviceCandidate> {
+        val btAdapter = adapter
+        if (btAdapter == null) {
+            _state.value = ConnectionState.NO_DEVICE
+            return emptyList()
+        }
+        if (!btAdapter.isEnabled) {
+            _state.value = ConnectionState.BT_DISABLED
+            return emptyList()
+        }
+        if (Build.VERSION.SDK_INT >= 31 &&
+            context.checkSelfPermission(android.Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED
+        ) {
+            throw SecurityException("BLUETOOTH_SCAN not granted")
+        }
+        val scanner = btAdapter.bluetoothLeScanner ?: return emptyList()
+        val found = linkedMapOf<String, DeviceCandidate>()
+        return suspendCancellableCoroutine { cont ->
+            val callback = object : ScanCallback() {
+                override fun onScanResult(callbackType: Int, result: ScanResult) {
+                    val device = result.device
+                    found[device.address] = DeviceCandidate(
+                        address = device.address,
+                        name = result.scanRecord?.deviceName ?: device.name,
+                        rssi = result.rssi,
+                    )
+                }
+
+                override fun onScanFailed(errorCode: Int) {
+                    if (cont.isActive) cont.resumeWithException(
+                        IllegalStateException("BLE scan failed: $errorCode")
+                    )
+                }
+            }
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .build()
+            scanner.startScan(null, settings, callback)
+            val stopRunnable = Runnable {
+                runCatching { scanner.stopScan(callback) }
+                if (cont.isActive) {
+                    val sorted = found.values.sortedByDescending { it.rssi }
+                    _state.value = ConnectionState.DISCONNECTED
+                    cont.resume(sorted)
+                }
+            }
+            mainHandler.postDelayed(stopRunnable, timeoutMs)
+            cont.invokeOnCancellation {
+                mainHandler.removeCallbacks(stopRunnable)
+                runCatching { scanner.stopScan(callback) }
+            }
+        }
+    }
+
+    override suspend fun connect(candidate: DeviceCandidate) {
+        val btAdapter = adapter ?: throw IllegalStateException("Bluetooth unavailable")
+        val serviceUuid = BleConfig.SERVICE_UUID
+        val writeUuid = BleConfig.WRITE_CHARACTERISTIC_UUID
+        _state.value = ConnectionState.PRE_CONNECTING
+        val device: BluetoothDevice = btAdapter.getRemoteDevice(candidate.address)
+        return suspendCancellableCoroutine { cont ->
+            connectContinuation = cont
+            _state.value = ConnectionState.CONNECTING
+            gatt = if (Build.VERSION.SDK_INT >= 23) {
+                device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            } else {
+                @Suppress("DEPRECATION")
+                device.connectGatt(context, false, gattCallback)
+            }
+            cont.invokeOnCancellation {
+                connectContinuation = null
+                gatt?.close()
+                gatt = null
+            }
+        }.also {
+            // Reached only when services were discovered.
+            if (serviceUuid == null || writeUuid == null) {
+                throw IllegalStateException(
+                    "GATT profile not configured yet (phase0: capture from FitCloudPro/O11 needed)"
+                )
+            }
+        }
+    }
+
+    override suspend fun write(frame: Frame) {
+        val g = gatt ?: throw IllegalStateException("Not connected")
+        val characteristic = writeCharacteristic
+            ?: throw IllegalStateException("Write characteristic not configured (phase0)")
+        val bytes = Frame.encode(frame.type, frame.payload)
+        writeMutex.withLock {
+            val chunkSize = (mtu - 3).coerceAtLeast(20)
+            var offset = 0
+            while (offset < bytes.size) {
+                val end = minOf(offset + chunkSize, bytes.size)
+                @Suppress("DEPRECATION")
+                characteristic.value = bytes.copyOfRange(offset, end)
+                @Suppress("DEPRECATION")
+                val ok = g.writeCharacteristic(characteristic)
+                if (!ok) throw IllegalStateException("GATT write refused at offset $offset")
+                offset = end
+            }
+        }
+    }
+
+    override suspend fun disconnect() {
+        gatt?.disconnect()
+        gatt?.close()
+        gatt = null
+        writeCharacteristic = null
+        _state.value = ConnectionState.DISCONNECTED
+    }
+
+    private val gattCallback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                _state.value = ConnectionState.CONNECTING
+                g.discoverServices()
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                writeCharacteristic = null
+                g.close()
+                if (gatt === g) gatt = null
+                _state.value = ConnectionState.DISCONNECTED
+                connectContinuation?.let {
+                    if (it.isActive) it.resumeWithException(
+                        IllegalStateException("Disconnected during connect (status=$status)")
+                    )
+                }
+                connectContinuation = null
+            }
+        }
+
+        override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                _state.value = ConnectionState.ERROR
+                connectContinuation?.let {
+                    if (it.isActive) it.resumeWithException(
+                        IllegalStateException("Service discovery failed: $status")
+                    )
+                }
+                connectContinuation = null
+                return
+            }
+            g.requestMtu(517)
+            val serviceUuid = BleConfig.SERVICE_UUID
+            val writeUuid = BleConfig.WRITE_CHARACTERISTIC_UUID
+            val notifyUuid = BleConfig.NOTIFY_CHARACTERISTIC_UUID
+            if (serviceUuid != null && writeUuid != null) {
+                val service = g.getService(serviceUuid)
+                writeCharacteristic = service?.getCharacteristic(writeUuid)
+                if (notifyUuid != null) {
+                    service?.getCharacteristic(notifyUuid)?.let { ch ->
+                        g.setCharacteristicNotification(ch, true)
+                    }
+                }
+            }
+            _state.value = ConnectionState.CONNECTED
+            connectContinuation?.let { if (it.isActive) it.resume(Unit) }
+            connectContinuation = null
+        }
+
+        override fun onMtuChanged(g: BluetoothGatt, mtuValue: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) mtu = mtuValue
+        }
+
+        override fun onCharacteristicChanged(
+            g: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+        ) {
+            for (frame in parser.feed(value)) {
+                _incoming.tryEmit(frame)
+            }
+        }
+    }
+}
