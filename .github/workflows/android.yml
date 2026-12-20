@@ -37,6 +37,9 @@ jobs:
       - name: Unit tests (:protocol)
         run: ./gradlew :protocol:test --max-workers=2 --console=plain
 
+      - name: Android lint
+        run: ./gradlew :app:lintDebug --max-workers=2 --console=plain
+
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --max-workers=2 --console=plain
 

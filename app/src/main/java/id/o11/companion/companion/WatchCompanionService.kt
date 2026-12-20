@@ -1,6 +1,8 @@
 package id.o11.companion.companion
 
 import android.companion.CompanionDeviceService
+import android.os.Build
+import androidx.annotation.RequiresApi
 import id.o11.companion.di.AppServices
 import id.o11.companion.service.DeviceForegroundService
 import kotlinx.coroutines.CoroutineScope
@@ -14,6 +16,7 @@ import kotlinx.coroutines.launch
  * does not need to stay resident for the link to be re-established.
  */
 @Suppress("DEPRECATION")
+@RequiresApi(Build.VERSION_CODES.S)
 class WatchCompanionService : CompanionDeviceService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
