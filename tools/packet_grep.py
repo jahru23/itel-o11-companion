@@ -104,5 +104,21 @@ for cls in ["s", "t", "u", "v", "i", "j"]:
             break
     lines.append(f"be.{cls}: {hits}")
 
+lines.append("")
+lines.append("== callers: new p026be.v( / new p026be.t( ==")
+for cls in ["v", "t"]:
+    pat = re.compile(r"p026be\." + cls + r"\s*\(")
+    hits = []
+    for p in sorted(src.rglob("*.java")):
+        text = p.read_text(errors="ignore")
+        for m in pat.finditer(text):
+            line = text[: m.start()].count("\n") + 1
+            snip = " ".join(text[max(0, m.start() - 160) : m.start() + 200].split())
+            hits.append(f"{p.relative_to(src)}:{line} ...{snip}")
+        if len(hits) >= 25:
+            break
+    lines.append(f"-- be.{cls} constructions ({len(hits)}) --")
+    lines.extend("  " + h[:360] for h in hits[:25])
+
 out.write_text("\n".join(lines) + "\n")
 print(f"wrote {out} pairs={len(occ)} subs={len(subs)} any={total_any} p2={total_p2}")
