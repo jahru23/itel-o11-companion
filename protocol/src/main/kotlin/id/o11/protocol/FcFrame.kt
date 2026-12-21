@@ -196,6 +196,24 @@ class FcStreamParser(
     }
 }
 
+/** Operation packet builders observed in FitCloudPro (`be.w` user info). */
+object FcOps {
+    /** cmd 2 / key 5: sex+age+height+weight packed bitfield (fire-and-forget). */
+    fun userInfoPacket(profile: UserProfile): FcPacket {
+        val p = UserProfile.sanitize(profile.sexMale, profile.ageYears, profile.heightCm, profile.weightKg)
+        val height2 = (p.heightCm * 10f).toInt() / 5
+        val weight10 = Math.round(p.weightKg * 10f)
+        val weight2 = (weight10 / 10) * 2
+        val payload = byteArrayOf(
+            (((if (p.sexMale) 128 else 0) or p.ageYears) and 0xFF).toByte(),
+            ((height2 shr 1) and 0xFF).toByte(),
+            (((height2 shl 7) or (weight2 shr 3)) and 0xFF).toByte(),
+            (((weight10 % 10) or (weight2 shl 5)) and 0xFF).toByte(),
+        )
+        return FcPacket(cmdId = 2, keyId = 5, payload = payload)
+    }
+}
+
 /** Auth packet builders observed in FitCloudPro (`be.f` + `x9.b.k`). */
 object FcAuth {
     const val CMD_AUTH: Int = 3

@@ -92,6 +92,14 @@ class FcFrameTest {
     }
 
     @Test
+    fun userInfoPacketVector() {
+        val p = FcOps.userInfoPacket(UserProfile.sanitize(true, 20, 170f, 50f))
+        assertEquals(2, p.cmdId)
+        assertEquals(5, p.keyId)
+        assertArrayEquals(byteArrayOf(148.toByte(), 170.toByte(), 12, 128.toByte()), p.payload)
+    }
+
+    @Test
     fun corruptedPayloadDropped() {
         val wire = FcFrame.encode(FcPacket(1, 1, byteArrayOf(1, 2, 3)), seq = 0)
         wire[wire.size - 1] = (wire[wire.size - 1].toInt() xor 0xFF).toByte()

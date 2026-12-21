@@ -95,6 +95,10 @@ class MainActivity : ComponentActivity() {
                                 lifecycleScope.launch { manager.sendLoginRequest() }
                             }) { Text("Kirim Login (uji)") }
                         }
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = {
+                            lifecycleScope.launch { manager.sendUserInfo() }
+                        }) { Text("Kirim Profil (uji)") }
                         if (discovered.isNotEmpty()) {
                             Spacer(Modifier.height(16.dp))
                             Text("GATT jam:", style = MaterialTheme.typography.titleMedium)

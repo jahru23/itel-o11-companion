@@ -116,6 +116,11 @@ class DeviceManager(
         sendFcPacket(FcAuth.bindRequest(""), "bind-kosong")
     }
 
+    suspend fun sendUserInfo() {
+        val profile = id.o11.protocol.UserProfile.sanitize(true, 20, 170f, 50f)
+        sendFcPacket(id.o11.protocol.FcOps.userInfoPacket(profile), "profil")
+    }
+
     suspend fun sendLoginQuery() {
         sendFcPacket(FcAuth.loginQuery(), "login query")
     }
