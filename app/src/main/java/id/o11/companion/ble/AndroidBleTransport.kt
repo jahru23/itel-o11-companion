@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
@@ -55,6 +56,9 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
 
     private val _discovered = MutableStateFlow<List<String>>(emptyList())
     override val discoveredServices: StateFlow<List<String>> = _discovered.asStateFlow()
+
+    private val _raw = MutableSharedFlow<ByteArray>(extraBufferCapacity = 64)
+    override val rawIncoming: SharedFlow<ByteArray> = _raw.asSharedFlow()
 
     private val parser = FrameParser()
     private val writeMutex = Mutex()
@@ -150,10 +154,13 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
     }
 
     override suspend fun write(frame: Frame) {
+        writeRaw(Frame.encode(frame.type, frame.payload))
+    }
+
+    override suspend fun writeRaw(bytes: ByteArray) {
         val g = gatt ?: throw IllegalStateException("Not connected")
         val characteristic = writeCharacteristic
             ?: throw IllegalStateException("Write characteristic not configured (phase0)")
-        val bytes = Frame.encode(frame.type, frame.payload)
         writeMutex.withLock {
             val chunkSize = (mtu - 3).coerceAtLeast(20)
             var offset = 0
@@ -225,16 +232,57 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
                 if (notifyUuid != null) {
                     service?.getCharacteristic(notifyUuid)?.let { ch ->
                         g.setCharacteristicNotification(ch, true)
+                        val cccd = ch.getDescriptor(
+                            java.util.UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+                        )
+                        if (cccd != null) {
+                            @Suppress("DEPRECATION")
+                            cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                            @Suppress("DEPRECATION")
+                            g.writeDescriptor(cccd)
+                            Log.i("O11Transport", "enabled notifications on ${ch.uuid} (CCCD written)")
+                        }
                     }
                 }
             }
             _state.value = ConnectionState.CONNECTED
             connectContinuation?.let { if (it.isActive) it.resume(Unit) }
             connectContinuation = null
+            // Phase-0 read probe (read-only, harmless): device name + current notify-char value.
+            mainHandler.postDelayed({
+                runCatching {
+                    val nameChar = g.getService(
+                        java.util.UUID.fromString("00001800-0000-1000-8000-00805f9b34fb")
+                    )?.getCharacteristic(java.util.UUID.fromString("00002a00-0000-1000-8000-00805f9b34fb"))
+                    val submitted = nameChar?.let { g.readCharacteristic(it) } ?: false
+                    Log.i("O11Transport", "probe read 2a00 submitted=$submitted")
+                }
+            }, 1200)
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtuValue: Int, status: Int) {
             if (status == BluetoothGatt.GATT_SUCCESS) mtu = mtuValue
+        }
+
+        override fun onCharacteristicRead(
+            g: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+            status: Int,
+        ) {
+            val hex = value.joinToString(" ") { "%02x".format(it) }
+            val text = value.toString(Charsets.UTF_8).filter { it.code in 32..126 }
+            val line = "VALUE ${characteristic.uuid} = $hex  text=\"$text\""
+            Log.i("O11Transport", line)
+            _discovered.value = _discovered.value + line
+            // Chain: after the device-name read completes, read the notify char value.
+            if (characteristic.uuid == java.util.UUID.fromString("00002a00-0000-1000-8000-00805f9b34fb")) {
+                val notifyChar = BleConfig.NOTIFY_CHARACTERISTIC_UUID?.let { u ->
+                    g.getService(BleConfig.SERVICE_UUID)?.getCharacteristic(u)
+                }
+                val submitted = notifyChar?.let { g.readCharacteristic(it) } ?: false
+                Log.i("O11Transport", "probe read ff03 submitted=$submitted")
+            }
         }
 
         override fun onCharacteristicChanged(
@@ -242,6 +290,9 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
+            val hex = value.joinToString(" ") { "%02x".format(it) }
+            Log.i("O11Transport", "NOTIFY ${characteristic.uuid}: $hex")
+            _raw.tryEmit(value.copyOf())
             for (frame in parser.feed(value)) {
                 _incoming.tryEmit(frame)
             }

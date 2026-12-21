@@ -1,0 +1,102 @@
+package id.o11.protocol
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FcFrameTest {
+    @Test
+    fun crcArcCheckValue() {
+        // CRC-16/ARC check value for ASCII "123456789".
+        assertEquals(0xBB3D, FcCrc16.crc("123456789".toByteArray(Charsets.US_ASCII)))
+    }
+
+    @Test
+    fun encodeBindAuthHeader() {
+        val packet = FcAuth.bindRequest("o11-test-user")
+        val bytes = FcFrame.encode(packet, seq = 0)
+        assertEquals(8 + 37, bytes.size) // header + (cmd,0,key,len2 + 32 payload)
+        assertEquals(0xAB.toByte(), bytes[0])
+        assertEquals(0, bytes[1].toInt())
+        assertEquals(37, ((bytes[2].toInt() and 0xFF) shl 8) or (bytes[3].toInt() and 0xFF))
+        assertEquals(3, bytes[8].toInt())
+        assertEquals(0, bytes[9].toInt())
+        assertEquals(17, bytes[10].toInt())
+        assertEquals(32, ((bytes[11].toInt() and 0xFF) shl 8) or (bytes[12].toInt() and 0xFF))
+    }
+
+    @Test
+    fun roundTripPlain() {
+        val packet = FcPacket(cmdId = 8, keyId = 42, payload = byteArrayOf(1, 2, 3, 4, 5))
+        val wire = FcFrame.encode(packet, seq = 7)
+        val parsed = FcStreamParser().feed(wire)
+        assertEquals(1, parsed.size)
+        assertEquals(packet, parsed[0])
+    }
+
+    @Test
+    fun splitChunksAndJoinedFrames() {
+        val a = FcFrame.encode(FcPacket(1, 2, byteArrayOf(9)), seq = 0)
+        val b = FcFrame.encode(FcPacket(3, 18, byteArrayOf(7, 7, 7)), seq = 1)
+        val parser = FcStreamParser()
+        var out: List<FcPacket> = emptyList()
+        for (byte in a) out = parser.feed(byteArrayOf(byte))
+        assertEquals(1, out.size)
+        val both = parser.feed(b)
+        assertEquals(1, both.size)
+        assertEquals(18, both[0].keyId)
+    }
+
+    @Test
+    fun ackParse() {
+        val ack = FcFrame.encodeAck(seq = 0, success = true, value = 0x1234)
+        val parsed = FcFrame.parseAck(ack)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.success)
+        assertEquals(0x1234, parsed.value)
+        assertNull(FcFrame.parseAck(byteArrayOf(1, 2, 3)))
+    }
+
+    @Test
+    fun encryptedRoundTrip() {
+        val key = ByteArray(32) { it.toByte() }
+        val iv = ByteArray(16) { (it * 3).toByte() }
+        val cipher = FcCipher(key, iv)
+        val packet = FcPacket(3, 18, ByteArray(48) { (it + 1).toByte() })
+        val wire = FcFrame.encode(packet, seq = 5, encrypted = true, cipher = cipher::crypt)
+        assertEquals(FcFrame.FLAG_ENCRYPTED, wire[1].toInt() and 0xFF)
+        val parsed = FcStreamParser(cipher = cipher::crypt).feed(wire)
+        assertEquals(1, parsed.size)
+        assertEquals(packet, parsed[0])
+        // Symmetric: crypt twice returns the original bytes.
+        assertArrayEquals(packet.payload, cipher.crypt(5, cipher.crypt(5, packet.payload)))
+    }
+
+    @Test
+    fun bindRequestPayloadShape() {
+        val p = FcAuth.bindRequest("abcdefghijklmnopqrstuvwxyz0123456789")
+        assertEquals(3, p.cmdId)
+        assertEquals(17, p.keyId)
+        assertEquals(32, p.payload.size)
+        assertEquals('a'.code.toByte(), p.payload[0])
+        assertEquals('0'.code.toByte(), p.payload[26])
+        assertEquals('1'.code.toByte(), p.payload[27])
+        assertEquals(0, p.payload[28].toInt())
+        assertEquals(0, p.payload[31].toInt())
+        assertEquals(19, FcAuth.loginRequest("u").keyId)
+        assertEquals(20, FcAuth.loginQuery().keyId)
+        assertEquals(0, FcAuth.loginQuery().payload.size)
+    }
+
+    @Test
+    fun corruptedPayloadDropped() {
+        val wire = FcFrame.encode(FcPacket(1, 1, byteArrayOf(1, 2, 3)), seq = 0)
+        wire[wire.size - 1] = (wire[wire.size - 1].toInt() xor 0xFF).toByte()
+        val parser = FcStreamParser()
+        assertTrue(parser.feed(wire).isEmpty())
+        assertEquals(1, parser.droppedFrames)
+    }
+}

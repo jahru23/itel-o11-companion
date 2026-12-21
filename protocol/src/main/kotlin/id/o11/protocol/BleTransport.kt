@@ -23,5 +23,11 @@ interface BleTransport {
     /** Encode + write chunked to the device characteristic. */
     suspend fun write(frame: Frame)
 
+    /** Raw notify bytes from the device (before our own framing parser). */
+    val rawIncoming: SharedFlow<ByteArray>
+
+    /** Write pre-encoded wire bytes chunked to the device characteristic. */
+    suspend fun writeRaw(bytes: ByteArray)
+
     suspend fun disconnect()
 }

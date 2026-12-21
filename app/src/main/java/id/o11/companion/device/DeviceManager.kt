@@ -4,12 +4,16 @@ import id.o11.protocol.BleTransport
 import id.o11.protocol.Command
 import id.o11.protocol.ConnectionState
 import id.o11.protocol.DeviceCandidate
+import id.o11.protocol.FcAuth
+import id.o11.protocol.FcFrame
+import id.o11.protocol.FcStreamParser
 import id.o11.protocol.Frame
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Own clean-room equivalent of FitCloudPro's DeviceManager role
@@ -29,12 +33,45 @@ class DeviceManager(
     private val _deviceName = MutableStateFlow<String?>(null)
     val deviceName: StateFlow<String?> = _deviceName.asStateFlow()
 
+    /** Monotonic protocol sequence, mirroring Fc ProtocolQueue's counter. */
+    private val fcSeq = AtomicInteger(0)
+    private val fcParser = FcStreamParser()
+
     init {
         scope.launch {
             transport.incomingFrames.collect { frame ->
                 // Real dispatch table arrives with the phase0 protocol mapping.
                 _message.value = "Frame masuk: type=${frame.type} (${frame.payload.size} B)"
             }
+        }
+        scope.launch {
+            transport.rawIncoming.collect { bytes ->
+                val hex = bytes.joinToString(" ") { "%02x".format(it) }
+                _message.value = "Notify jam (${bytes.size} B): $hex"
+                for (packet in fcParser.feed(bytes)) {
+                    val payloadHex = packet.payload.joinToString(" ") { "%02x".format(it) }
+                    val tag = if (packet.matches(FcAuth.bindResponseMatcher())) " [bind response]" else ""
+                    _message.value =
+                        "Paket jam: cmd=${packet.cmdId} key=${packet.keyId} payload=${packet.payload.size}B$tag: $payloadHex"
+                }
+                for (ack in fcParser.acks) {
+                    _message.value = "ACK jam: success=${ack.success} value=${ack.value}"
+                }
+                fcParser.acks.clear()
+            }
+        }
+    }
+
+    /** Phase-0 bind probe: send the observed bind-auth packet (cmd 3 / key 17). */
+    suspend fun sendBindAuth(userId: String = "o11companion") {
+        try {
+            val seq = fcSeq.getAndIncrement()
+            val wire = FcFrame.encode(FcAuth.bindRequest(userId), seq = seq)
+            _message.value = "Kirim bind auth seq=$seq (${wire.size} B)…"
+            transport.writeRaw(wire)
+            _message.value = "Bind auth terkirim (seq=$seq), menunggu respons jam…"
+        } catch (e: Exception) {
+            _message.value = "Gagal kirim bind: ${e.message}"
         }
     }
 

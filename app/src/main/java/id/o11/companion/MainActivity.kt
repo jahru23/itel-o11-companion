@@ -77,6 +77,10 @@ class MainActivity : ComponentActivity() {
                         Button(onClick = {
                             lifecycleScope.launch { manager.disconnect() }
                         }) { Text("Putuskan") }
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = {
+                            lifecycleScope.launch { manager.sendBindAuth() }
+                        }) { Text("Kirim Bind Auth (uji)") }
                     }
                 }
             }
