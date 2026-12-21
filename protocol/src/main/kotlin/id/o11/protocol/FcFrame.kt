@@ -236,6 +236,67 @@ object FcTime {
         FcPacket(cmdId = 2, keyId = 1, payload = pack(epochMillis, zone))
 }
 
+/**
+ * Health-data sync (cmd 5), reimplemented from the observed operation flow:
+ * request = cmd5/key1 with a 1-byte type selector; the watch replies with
+ * cmd5 packets keyed 7 (start), 48 (data chunk) and 8 (end + BE32 total
+ * length); the phone finishes with cmd5/key32 payload {0=ok, 1=retry}.
+ */
+object FcHealth {
+    fun syncRequest(type: Int): FcPacket =
+        FcPacket(cmdId = 5, keyId = 1, payload = byteArrayOf((type and 0xFF).toByte()))
+
+    fun syncAck(ok: Boolean): FcPacket =
+        FcPacket(cmdId = 5, keyId = 32, payload = byteArrayOf(if (ok) 0 else 1))
+
+    class Assembler {
+        private val chunks = mutableListOf<ByteArray>()
+
+        var started: Boolean = false
+            private set
+
+        sealed interface Event {
+            data object Started : Event
+            data class Chunk(val size: Int) : Event
+            data class Complete(val ok: Boolean, val total: Int, val data: ByteArray) : Event
+            data object Ignored : Event
+        }
+
+        fun onPacket(packet: FcPacket): Event {
+            if (packet.cmdId != 5) return Event.Ignored
+            return when (packet.keyId) {
+                7 -> {
+                    started = true
+                    chunks.clear()
+                    Event.Started
+                }
+                48 -> {
+                    if (!started) return Event.Ignored
+                    val payload = packet.payload.copyOf()
+                    chunks += payload
+                    Event.Chunk(payload.size)
+                }
+                8 -> {
+                    if (!started || packet.payload.size != 4) return Event.Ignored
+                    val total = (packet.payload[0].toInt() and 0xFF shl 24) or
+                        (packet.payload[1].toInt() and 0xFF shl 16) or
+                        (packet.payload[2].toInt() and 0xFF shl 8) or
+                        (packet.payload[3].toInt() and 0xFF)
+                    val joined = ByteArray(chunks.sumOf { it.size })
+                    var off = 0
+                    for (c in chunks) {
+                        c.copyInto(joined, off)
+                        off += c.size
+                    }
+                    started = false
+                    Event.Complete(ok = joined.size == total, total = total, data = joined)
+                }
+                else -> Event.Ignored
+            }
+        }
+    }
+}
+
 /** Auth packet builders observed in FitCloudPro (`be.f` + `x9.b.k`). */
 object FcAuth {
     const val CMD_AUTH: Int = 3

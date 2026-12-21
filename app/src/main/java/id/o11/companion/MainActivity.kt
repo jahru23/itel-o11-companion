@@ -103,6 +103,10 @@ class MainActivity : ComponentActivity() {
                         Button(onClick = {
                             lifecycleScope.launch { manager.sendTimeSync() }
                         }) { Text("Sinkron Waktu (uji)") }
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = {
+                            lifecycleScope.launch { manager.sendHealthProbe(0) }
+                        }) { Text("Sync Kesehatan t0 (uji)") }
                         if (discovered.isNotEmpty()) {
                             Spacer(Modifier.height(16.dp))
                             Text("GATT jam:", style = MaterialTheme.typography.titleMedium)

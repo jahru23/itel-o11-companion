@@ -116,6 +116,20 @@ class FcFrameTest {
     }
 
     @Test
+    fun healthAssemblerFlow() {
+        val asm = FcHealth.Assembler()
+        assertEquals(FcHealth.Assembler.Event.Started, asm.onPacket(FcPacket(5, 7, byteArrayOf())))
+        assertEquals(FcHealth.Assembler.Event.Chunk(3), asm.onPacket(FcPacket(5, 48, byteArrayOf(1, 2, 3))))
+        assertEquals(FcHealth.Assembler.Event.Chunk(2), asm.onPacket(FcPacket(5, 48, byteArrayOf(4, 5))))
+        val end = asm.onPacket(FcPacket(5, 8, byteArrayOf(0, 0, 0, 5)))
+        assertTrue(end is FcHealth.Assembler.Event.Complete && end.ok && end.total == 5)
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5), (end as FcHealth.Assembler.Event.Complete).data)
+        assertArrayEquals(byteArrayOf(0), FcHealth.syncAck(true).payload)
+        assertArrayEquals(byteArrayOf(1), FcHealth.syncAck(false).payload)
+        assertEquals(1, FcHealth.syncRequest(0x1AB).payload[0].toInt() and 0xFF)
+    }
+
+    @Test
     fun corruptedPayloadDropped() {
         val wire = FcFrame.encode(FcPacket(1, 1, byteArrayOf(1, 2, 3)), seq = 0)
         wire[wire.size - 1] = (wire[wire.size - 1].toInt() xor 0xFF).toByte()

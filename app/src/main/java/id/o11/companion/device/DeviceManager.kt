@@ -116,6 +116,10 @@ class DeviceManager(
         sendFcPacket(FcAuth.bindRequest(""), "bind-kosong")
     }
 
+    suspend fun sendHealthProbe(type: Int = 0) {
+        sendFcPacket(id.o11.protocol.FcHealth.syncRequest(type), "sync kesehatan type=$type")
+    }
+
     suspend fun sendTimeSync() {
         val packet = id.o11.protocol.FcTime.timeSyncPacket(
             System.currentTimeMillis(), java.time.ZoneId.systemDefault()
