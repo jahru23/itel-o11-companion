@@ -42,7 +42,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p work report
-          curl -fsSL --retry 3 -o work/target.bin "${{ inputs.apk_url }}"
+          URL="${{ inputs.apk_url }}"
+          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"
+          if echo "$URL" | grep -q "apkmirror.com" && ! echo "$URL" | grep -qE '\.(apk|apkm)(\?|$)'; then
+            echo "APKMirror download page: extracting direct file link on runner"
+            curl -fsSL -A "$UA" -o work/page.html "$URL"
+            FILE_URL=$(python3 tools/apkmirror_extract.py work/page.html)
+            echo "direct file url: $FILE_URL"
+            curl -fsSL --retry 3 -A "$UA" -e "$URL" -o work/target.bin "$FILE_URL"
+          else
+            curl -fsSL --retry 3 -A "$UA" -o work/target.bin "$URL"
+          fi
           ls -lh work/target.bin
           file work/target.bin || true
           sha256sum work/target.bin | tee report/sha256.txt
@@ -80,6 +90,13 @@ jobs:
           ./jadx-dist/bin/jadx --no-res --show-bad-code --threads-count "${{ inputs.jadx_threads }}" -d jadx-out work/app.apk || true
           find jadx-out -name "*.java" | wc -l | tee report/jadx-java-count.txt
           du -sh jadx-out | tee -a report/jadx-java-count.txt
+
+      - name: Packet map grep (yd.a cmd/key + td.a subclasses)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/packet_grep.py jadx-out/sources report/packet-map.txt
+          head -60 report/packet-map.txt || true
 
       - name: Grep summary (packages, UUID literals, GATT APIs)
         shell: bash
