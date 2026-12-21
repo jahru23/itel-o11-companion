@@ -15,6 +15,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import id.o11.protocol.BleTransport
 import id.o11.protocol.ConnectionState
 import id.o11.protocol.DeviceCandidate
@@ -51,6 +52,9 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
 
     private val _incoming = MutableSharedFlow<Frame>(extraBufferCapacity = 64)
     override val incomingFrames: SharedFlow<Frame> = _incoming.asSharedFlow()
+
+    private val _discovered = MutableStateFlow<List<String>>(emptyList())
+    override val discoveredServices: StateFlow<List<String>> = _discovered.asStateFlow()
 
     private val parser = FrameParser()
     private val writeMutex = Mutex()
@@ -203,6 +207,14 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
                 connectContinuation = null
                 return
             }
+            val tree = g.services.flatMap { svc ->
+                val chars = svc.characteristics.map { ch ->
+                    "  CHAR ${ch.uuid} props=${describeProps(ch.properties)}"
+                }
+                listOf("SERVICE ${svc.uuid}") + chars
+            }
+            _discovered.value = tree
+            tree.forEach { Log.i("O11Transport", it) }
             g.requestMtu(517)
             val serviceUuid = BleConfig.SERVICE_UUID
             val writeUuid = BleConfig.WRITE_CHARACTERISTIC_UUID
@@ -234,5 +246,16 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
                 _incoming.tryEmit(frame)
             }
         }
+    }
+
+    private fun describeProps(properties: Int): String {
+        val p = BluetoothGattCharacteristic.PROPERTY_READ
+        val parts = mutableListOf<String>()
+        if (properties and p != 0) parts += "READ"
+        if (properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) parts += "WRITE_NR"
+        if (properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) parts += "WRITE"
+        if (properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) parts += "NOTIFY"
+        if (properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0) parts += "INDICATE"
+        return if (parts.isEmpty()) "0x${properties.toString(16)}" else parts.joinToString("+")
     }
 }

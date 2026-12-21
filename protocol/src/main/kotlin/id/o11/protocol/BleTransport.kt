@@ -12,6 +12,9 @@ interface BleTransport {
     val state: StateFlow<ConnectionState>
     val incomingFrames: SharedFlow<Frame>
 
+    /** Human-readable GATT tree from the last service discovery (phase-0 inspection aid). */
+    val discoveredServices: StateFlow<List<String>>
+
     /** Scan (with timeout inside the implementation) and return nearby candidates. */
     suspend fun scanOnce(timeoutMs: Long = 10_000): List<DeviceCandidate>
 

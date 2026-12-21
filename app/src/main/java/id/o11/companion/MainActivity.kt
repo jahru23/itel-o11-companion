@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
                     val state by manager.connectionState.collectAsState()
                     val message by manager.message.collectAsState()
                     val deviceName by manager.deviceName.collectAsState()
+                    val discovered by manager.discoveredServices.collectAsState()
 
                     val permissionLauncher = rememberLauncherForActivityResult(
                         ActivityResultContracts.RequestMultiplePermissions()
@@ -46,6 +47,13 @@ class MainActivity : ComponentActivity() {
                         Text("Perangkat: ${deviceName ?: "(belum terhubung)"}")
                         Text("Status: $state")
                         message?.let { Text(it) }
+                        if (discovered.isNotEmpty()) {
+                            Spacer(Modifier.height(16.dp))
+                            Text("GATT jam:", style = MaterialTheme.typography.titleMedium)
+                            discovered.take(60).forEach { line ->
+                                Text(line, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                         Spacer(Modifier.height(24.dp))
                         Row {
                             Button(onClick = {

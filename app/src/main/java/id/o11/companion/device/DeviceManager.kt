@@ -21,6 +21,7 @@ class DeviceManager(
     private val scope: CoroutineScope,
 ) {
     val connectionState: StateFlow<ConnectionState> = transport.state
+    val discoveredServices: StateFlow<List<String>> = transport.discoveredServices
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
