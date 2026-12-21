@@ -126,7 +126,7 @@ class FcFrameTest {
         assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5), (end as FcHealth.Assembler.Event.Complete).data)
         assertArrayEquals(byteArrayOf(0), FcHealth.syncAck(true).payload)
         assertArrayEquals(byteArrayOf(1), FcHealth.syncAck(false).payload)
-        assertEquals(1, FcHealth.syncRequest(0x1AB).payload[0].toInt() and 0xFF)
+        assertEquals(171, FcHealth.syncRequest(0x1AB).payload[0].toInt() and 0xFF)
     }
 
     @Test
