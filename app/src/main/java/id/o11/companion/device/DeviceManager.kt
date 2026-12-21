@@ -53,6 +53,13 @@ class DeviceManager(
                     val tag = if (packet.matches(FcAuth.bindResponseMatcher())) " [bind response]" else ""
                     _message.value =
                         "Paket jam: cmd=${packet.cmdId} key=${packet.keyId} payload=${packet.payload.size}B$tag: $payloadHex"
+                    // Transport ACK (mirrors the watch's own ACK format: flags=0x10,
+                    // value field = packet seq). Stops the watch retransmitting.
+                    runCatching {
+                        transport.writeRaw(
+                            FcFrame.encodeAck(seq = packet.seq, success = false, value = packet.seq)
+                        )
+                    }
                 }
                 for (ack in fcParser.acks) {
                     _message.value = "ACK jam: success=${ack.success} value=${ack.value}"
@@ -63,7 +70,7 @@ class DeviceManager(
     }
 
     /** Phase-0 bind probe: send the observed bind-auth packet (cmd 3 / key 17). */
-    suspend fun sendBindAuth(userId: String = "o11companion") {
+    suspend fun sendBindAuth(userId: String = "10000") {
         try {
             val seq = fcSeq.getAndIncrement()
             val wire = FcFrame.encode(FcAuth.bindRequest(userId), seq = seq)
@@ -103,6 +110,30 @@ class DeviceManager(
             .joinToString(separator = "|")
             .toByteArray(Charsets.UTF_8)
         transport.write(Frame(Command.NOTIFICATION_PUSH.typeCode, payload))
+    }
+
+    suspend fun sendBindEmpty() {
+        sendFcPacket(FcAuth.bindRequest(""), "bind-kosong")
+    }
+
+    suspend fun sendLoginQuery() {
+        sendFcPacket(FcAuth.loginQuery(), "login query")
+    }
+
+    suspend fun sendLoginRequest(userId: String = "10000") {
+        sendFcPacket(FcAuth.loginRequest(userId), "login")
+    }
+
+    private suspend fun sendFcPacket(packet: id.o11.protocol.FcPacket, label: String) {
+        try {
+            val seq = fcSeq.getAndIncrement()
+            val wire = FcFrame.encode(packet, seq = seq)
+            _message.value = "Kirim $label cmd=${packet.cmdId} key=${packet.keyId} seq=$seq…"
+            transport.writeRaw(wire)
+            _message.value = "$label terkirim (seq=$seq), menunggu respons jam…"
+        } catch (e: Exception) {
+            _message.value = "Gagal kirim $label: ${e.message}"
+        }
     }
 
     suspend fun syncTime() {

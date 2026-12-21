@@ -27,7 +27,13 @@ object FcCrc16 {
     }
 }
 
-class FcPacket(val cmdId: Int, val keyId: Int, val payload: ByteArray = ByteArray(0)) {
+class FcPacket(
+    val cmdId: Int,
+    val keyId: Int,
+    val payload: ByteArray = ByteArray(0),
+    /** Transport sequence from the wire header (0 for locally built packets). Excluded from equals. */
+    val seq: Int = 0,
+) {
     /** Response matching used by the original stack: same cmdId + keyId. */
     fun matches(other: FcPacket): Boolean = cmdId == other.cmdId && keyId == other.keyId
 
@@ -183,6 +189,7 @@ class FcStreamParser(
                 cmdId = inner[0].toInt() and 0xFF,
                 keyId = inner[2].toInt() and 0xFF,
                 payload = inner.copyOfRange(5, inner.size),
+                seq = seq,
             )
         }
         return packets

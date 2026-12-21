@@ -81,6 +81,20 @@ class MainActivity : ComponentActivity() {
                         Button(onClick = {
                             lifecycleScope.launch { manager.sendBindAuth() }
                         }) { Text("Kirim Bind Auth (uji)") }
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = {
+                            lifecycleScope.launch { manager.sendBindEmpty() }
+                        }) { Text("Bind Kosong (uji)") }
+                        Spacer(Modifier.height(12.dp))
+                        Row {
+                            Button(onClick = {
+                                lifecycleScope.launch { manager.sendLoginQuery() }
+                            }) { Text("Login Query (uji)") }
+                            Spacer(Modifier.padding(8.dp))
+                            Button(onClick = {
+                                lifecycleScope.launch { manager.sendLoginRequest() }
+                            }) { Text("Kirim Login (uji)") }
+                        }
                         if (discovered.isNotEmpty()) {
                             Spacer(Modifier.height(16.dp))
                             Text("GATT jam:", style = MaterialTheme.typography.titleMedium)
