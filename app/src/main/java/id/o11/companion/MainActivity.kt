@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -41,19 +43,17 @@ class MainActivity : ComponentActivity() {
                         ActivityResultContracts.RequestMultiplePermissions()
                     ) { /* result handled implicitly by the transport on next scan */ }
 
-                    Column(modifier = Modifier.padding(24.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         Text("itel ISW-O11 Companion", style = MaterialTheme.typography.headlineSmall)
                         Spacer(Modifier.height(16.dp))
                         Text("Perangkat: ${deviceName ?: "(belum terhubung)"}")
                         Text("Status: $state")
                         message?.let { Text(it) }
-                        if (discovered.isNotEmpty()) {
-                            Spacer(Modifier.height(16.dp))
-                            Text("GATT jam:", style = MaterialTheme.typography.titleMedium)
-                            discovered.take(60).forEach { line ->
-                                Text(line, style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
                         Spacer(Modifier.height(24.dp))
                         Row {
                             Button(onClick = {
@@ -81,6 +81,13 @@ class MainActivity : ComponentActivity() {
                         Button(onClick = {
                             lifecycleScope.launch { manager.sendBindAuth() }
                         }) { Text("Kirim Bind Auth (uji)") }
+                        if (discovered.isNotEmpty()) {
+                            Spacer(Modifier.height(16.dp))
+                            Text("GATT jam:", style = MaterialTheme.typography.titleMedium)
+                            discovered.take(80).forEach { line ->
+                                Text(line, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
                 }
             }

@@ -69,6 +69,53 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
     private var mtu: Int = 23
     private var connectContinuation: CancellableContinuation<Unit>? = null
 
+    // Serialized GATT operation tracking: the Android stack accepts one
+    // outstanding operation; issuing while busy makes calls return false.
+    private val opLock = Any()
+    @Volatile private var gattBusy: Boolean = false
+    private var opContinuation: CancellableContinuation<Unit>? = null
+
+    private fun beginOp(): Boolean = synchronized(opLock) {
+        if (gattBusy) false else {
+            gattBusy = true
+            true
+        }
+    }
+
+    private fun endOp() {
+        val cont: CancellableContinuation<Unit>?
+        synchronized(opLock) {
+            gattBusy = false
+            cont = opContinuation
+            opContinuation = null
+        }
+        if (cont != null && cont.isActive) cont.resume(Unit)
+    }
+
+    private suspend fun awaitIdle(timeoutMs: Long = 8000) {
+        val start = System.currentTimeMillis()
+        while (gattBusy && System.currentTimeMillis() - start < timeoutMs) {
+            kotlinx.coroutines.delay(50)
+        }
+        if (gattBusy) Log.w("O11Transport", "awaitIdle timeout, proceeding anyway")
+    }
+
+    private suspend fun awaitOpDone(timeoutMs: Long = 6000) {
+        var myCont: CancellableContinuation<Unit>? = null
+        val awaited = suspendCancellableCoroutine<Unit> { c ->
+            myCont = c
+            synchronized(opLock) {
+                if (!gattBusy) c.resume(Unit) else opContinuation = c
+            }
+        }
+        val completed = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { awaited }
+        if (completed == null) Log.w("O11Transport", "GATT op completion timeout after ${timeoutMs}ms")
+        synchronized(opLock) {
+            if (opContinuation === myCont) opContinuation = null
+            gattBusy = false
+        }
+    }
+
     override suspend fun scanOnce(timeoutMs: Long): List<DeviceCandidate> {
         val btAdapter = adapter
         if (btAdapter == null) {
@@ -168,9 +215,22 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
                 val end = minOf(offset + chunkSize, bytes.size)
                 @Suppress("DEPRECATION")
                 characteristic.value = bytes.copyOfRange(offset, end)
-                @Suppress("DEPRECATION")
-                val ok = g.writeCharacteristic(characteristic)
-                if (!ok) throw IllegalStateException("GATT write refused at offset $offset")
+                var submitted = false
+                var tries = 0
+                while (!submitted && tries < 4) {
+                    awaitIdle()
+                    if (beginOp()) {
+                        @Suppress("DEPRECATION")
+                        submitted = g.writeCharacteristic(characteristic)
+                        if (!submitted) endOp()
+                    }
+                    if (!submitted) {
+                        tries++
+                        kotlinx.coroutines.delay(300)
+                    }
+                }
+                if (!submitted) throw IllegalStateException("GATT write refused at offset $offset")
+                awaitOpDone()
                 offset = end
             }
         }
@@ -190,6 +250,7 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
                 _state.value = ConnectionState.CONNECTING
                 g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                endOp()
                 writeCharacteristic = null
                 g.close()
                 if (gatt === g) gatt = null
@@ -222,7 +283,9 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
             }
             _discovered.value = tree
             tree.forEach { Log.i("O11Transport", it) }
-            g.requestMtu(517)
+            // NOTE: no requestMtu here — issuing MTU+CCCD+reads concurrently left
+            // the Android stack busy forever (observed on device). Default MTU
+            // negotiation by the stack is fine; writeRaw chunks accordingly.
             val serviceUuid = BleConfig.SERVICE_UUID
             val writeUuid = BleConfig.WRITE_CHARACTERISTIC_UUID
             val notifyUuid = BleConfig.NOTIFY_CHARACTERISTIC_UUID
@@ -235,12 +298,13 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
                         val cccd = ch.getDescriptor(
                             java.util.UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
                         )
-                        if (cccd != null) {
+                        if (cccd != null && beginOp()) {
                             @Suppress("DEPRECATION")
                             cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                             @Suppress("DEPRECATION")
-                            g.writeDescriptor(cccd)
-                            Log.i("O11Transport", "enabled notifications on ${ch.uuid} (CCCD written)")
+                            val descSubmitted = g.writeDescriptor(cccd)
+                            if (!descSubmitted) endOp()
+                            Log.i("O11Transport", "CCCD write submitted=$descSubmitted for ${ch.uuid}")
                         }
                     }
                 }
@@ -248,20 +312,56 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
             _state.value = ConnectionState.CONNECTED
             connectContinuation?.let { if (it.isActive) it.resume(Unit) }
             connectContinuation = null
-            // Phase-0 read probe (read-only, harmless): device name + current notify-char value.
-            mainHandler.postDelayed({
-                runCatching {
-                    val nameChar = g.getService(
-                        java.util.UUID.fromString("00001800-0000-1000-8000-00805f9b34fb")
-                    )?.getCharacteristic(java.util.UUID.fromString("00002a00-0000-1000-8000-00805f9b34fb"))
-                    val submitted = nameChar?.let { g.readCharacteristic(it) } ?: false
-                    Log.i("O11Transport", "probe read 2a00 submitted=$submitted")
+            // Phase-0 read probe (read-only, harmless): device name, then notify-char
+            // value chained from its callback. Retry while the GATT queue is busy.
+            val probe = object : Runnable {
+                var attempts: Int = 0
+                override fun run() {
+                    val ok = runCatching {
+                        val nameChar = g.getService(
+                            java.util.UUID.fromString("00001800-0000-1000-8000-00805f9b34fb")
+                        )?.getCharacteristic(
+                            java.util.UUID.fromString("00002a00-0000-1000-8000-00805f9b34fb")
+                        )
+                        if (nameChar == null || !beginOp()) {
+                            false
+                        } else {
+                            val submitted = g.readCharacteristic(nameChar)
+                            if (!submitted) endOp()
+                            submitted
+                        }
+                    }.getOrDefault(false)
+                    Log.i("O11Transport", "probe read 2a00 submitted=$ok attempt=$attempts")
+                    if (!ok && attempts < 4) {
+                        attempts++
+                        mainHandler.postDelayed(this, 1500)
+                    }
                 }
-            }, 1200)
+            }
+            mainHandler.postDelayed(probe, 1200)
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtuValue: Int, status: Int) {
             if (status == BluetoothGatt.GATT_SUCCESS) mtu = mtuValue
+            endOp()
+        }
+
+        override fun onDescriptorWrite(
+            g: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int,
+        ) {
+            Log.i("O11Transport", "descriptorWrite ${descriptor.uuid} status=$status")
+            endOp()
+        }
+
+        override fun onCharacteristicWrite(
+            g: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            Log.i("O11Transport", "charWrite ${characteristic.uuid} status=$status")
+            endOp()
         }
 
         override fun onCharacteristicRead(
@@ -270,6 +370,7 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
             value: ByteArray,
             status: Int,
         ) {
+            endOp()
             val hex = value.joinToString(" ") { "%02x".format(it) }
             val text = value.toString(Charsets.UTF_8).filter { it.code in 32..126 }
             val line = "VALUE ${characteristic.uuid} = $hex  text=\"$text\""
@@ -280,7 +381,13 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
                 val notifyChar = BleConfig.NOTIFY_CHARACTERISTIC_UUID?.let { u ->
                     g.getService(BleConfig.SERVICE_UUID)?.getCharacteristic(u)
                 }
-                val submitted = notifyChar?.let { g.readCharacteristic(it) } ?: false
+                val submitted = if (notifyChar != null && beginOp()) {
+                    val s = g.readCharacteristic(notifyChar)
+                    if (!s) endOp()
+                    s
+                } else {
+                    false
+                }
                 Log.i("O11Transport", "probe read ff03 submitted=$submitted")
             }
         }
