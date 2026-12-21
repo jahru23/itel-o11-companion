@@ -116,6 +116,13 @@ class DeviceManager(
         sendFcPacket(FcAuth.bindRequest(""), "bind-kosong")
     }
 
+    suspend fun sendTimeSync() {
+        val packet = id.o11.protocol.FcTime.timeSyncPacket(
+            System.currentTimeMillis(), java.time.ZoneId.systemDefault()
+        )
+        sendFcPacket(packet, "sinkron waktu")
+    }
+
     suspend fun sendUserInfo() {
         val profile = id.o11.protocol.UserProfile.sanitize(true, 20, 170f, 50f)
         sendFcPacket(id.o11.protocol.FcOps.userInfoPacket(profile), "profil")

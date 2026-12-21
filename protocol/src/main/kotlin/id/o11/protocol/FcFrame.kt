@@ -214,6 +214,28 @@ object FcOps {
     }
 }
 
+/** Time-sync packet (cmd 2 / key 1) with the 4-byte datetime packing of `x9.b.n`. */
+object FcTime {
+    fun pack(epochMillis: Long, zone: java.time.ZoneId): ByteArray {
+        val dt = java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(epochMillis), zone)
+        val year2 = dt.year - 2000
+        val month = dt.monthValue
+        val day = dt.dayOfMonth
+        val hour = dt.hour
+        val minute = dt.minute
+        val second = dt.second
+        return byteArrayOf(
+            (((year2 shl 2) or (month shr 2)) and 0xFF).toByte(),
+            (((month shl 6) or (day shl 1) or (hour shr 4)) and 0xFF).toByte(),
+            (((hour shl 4) or (minute shr 2)) and 0xFF).toByte(),
+            ((second or (minute shl 6)) and 0xFF).toByte(),
+        )
+    }
+
+    fun timeSyncPacket(epochMillis: Long, zone: java.time.ZoneId): FcPacket =
+        FcPacket(cmdId = 2, keyId = 1, payload = pack(epochMillis, zone))
+}
+
 /** Auth packet builders observed in FitCloudPro (`be.f` + `x9.b.k`). */
 object FcAuth {
     const val CMD_AUTH: Int = 3

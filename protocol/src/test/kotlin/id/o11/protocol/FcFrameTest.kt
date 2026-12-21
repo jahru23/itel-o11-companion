@@ -100,6 +100,22 @@ class FcFrameTest {
     }
 
     @Test
+    fun timeSyncPackingVector() {
+        // 2026-12-21 08:32:23 +07:00 packed with the x9.b.n bitfield formulas.
+        val payload = FcTime.pack(
+            epochMillis = java.time.OffsetDateTime.parse("2026-12-21T08:32:23+07:00").toInstant().toEpochMilli(),
+            zone = java.time.ZoneId.of("Asia/Jakarta"),
+        )
+        assertArrayEquals(byteArrayOf(107, 42, 136.toByte(), 23), payload)
+        val packet = FcTime.timeSyncPacket(
+            java.time.OffsetDateTime.parse("2026-12-21T08:32:23+07:00").toInstant().toEpochMilli(),
+            java.time.ZoneId.of("Asia/Jakarta"),
+        )
+        assertEquals(2, packet.cmdId)
+        assertEquals(1, packet.keyId)
+    }
+
+    @Test
     fun corruptedPayloadDropped() {
         val wire = FcFrame.encode(FcPacket(1, 1, byteArrayOf(1, 2, 3)), seq = 0)
         wire[wire.size - 1] = (wire[wire.size - 1].toInt() xor 0xFF).toByte()
