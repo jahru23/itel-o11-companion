@@ -1,0 +1,144 @@
+name: REA batch (GitHub-only heavy analysis)
+
+# Heavy, batch-style REA work that does not need a phone:
+# unpack an APK/APKM, dump manifest/badging, full JADX decompile (4 threads,
+# 16 GB runner), package/UUID/GATT grep summary, native .so export inventory.
+#
+# Interactive work stays local by design: REA MCP targeted calls, ADB phone
+# capture (HCI snoop, logcat, install, screenshots) and any decompiled output
+# of third-party apps. This workflow NEVER uploads unencrypted decompiled
+# sources: the JADX zip is uploaded only AES-encrypted, and only when the
+# REA_ARTIFACT_PASSWORD secret is set.
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "Direct download URL of an .apk or .apkm to analyse"
+        required: true
+        type: string
+      jadx_threads:
+        description: "JADX worker threads"
+        required: false
+        default: "4"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rea-batch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout (analysis scripts only)
+        uses: actions/checkout@v4
+
+      - name: Download target APK/APKM
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work report
+          curl -fsSL --retry 3 -o work/target.bin "${{ inputs.apk_url }}"
+          ls -lh work/target.bin
+          file work/target.bin || true
+          sha256sum work/target.bin | tee report/sha256.txt
+          if unzip -l work/target.bin 2>/dev/null | grep -q "base.apk"; then
+            echo "bundle detected: extracting base.apk + arm64 split" | tee -a report/notes.txt
+            unzip -q -o work/target.bin "base.apk" "split_config.arm64_v8a.apk" -d work/ || unzip -q -o work/target.bin -d work/
+            cp work/base.apk work/app.apk
+          else
+            cp work/target.bin work/app.apk
+          fi
+          ls -lh work/
+
+      - name: Manifest + badging dump (aapt2)
+        shell: bash
+        run: |
+          set -euo pipefail
+          AAPT2=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -1)
+          echo "aapt2=$AAPT2" | tee -a report/notes.txt
+          "$AAPT2" dump badging work/app.apk > report/badging.txt 2>&1 || true
+          "$AAPT2" dump xmltree --file AndroidManifest.xml work/app.apk > report/manifest-xmltree.txt 2>&1 || true
+          head -5 report/badging.txt || true
+
+      - name: Install JADX 1.5.6
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o jadx.zip https://github.com/skylot/jadx/releases/download/v1.5.6/jadx-1.5.6.zip
+          unzip -q jadx.zip -d jadx-dist
+          ./jadx-dist/bin/jadx --version
+
+      - name: Full JADX decompile (--no-res)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./jadx-dist/bin/jadx --no-res --show-bad-code --threads-count "${{ inputs.jadx_threads }}" -d jadx-out work/app.apk || true
+          find jadx-out -name "*.java" | wc -l | tee report/jadx-java-count.txt
+          du -sh jadx-out | tee -a report/jadx-java-count.txt
+
+      - name: Grep summary (packages, UUID literals, GATT APIs)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/rea_grep.py jadx-out/sources report/rea-grep.json
+          head -50 report/rea-grep.json || true
+
+      - name: Native .so inventory (exports + strings, arm64 if present)
+        shell: bash
+        run: |
+          set -euo pipefail
+          : > report/native.txt
+          if [ -f work/split_config.arm64_v8a.apk ]; then
+            mkdir -p work/arm64 && unzip -q -o work/split_config.arm64_v8a.apk -d work/arm64
+          fi
+          if [ -d work/arm64/lib ]; then
+            for f in work/arm64/lib/*/*.so; do
+              [ -f "$f" ] || continue
+              echo "== $f ==" >> report/native.txt
+              nm -D --defined-only "$f" 2>/dev/null | grep -c " T Java_" | xargs echo "Java_ exports:" >> report/native.txt || true
+              nm -D --defined-only "$f" 2>/dev/null | grep " T " | head -5 >> report/native.txt || true
+            done
+          else
+            echo "no arm64 split in bundle" >> report/native.txt
+          fi
+          cat report/native.txt | head -60
+
+      - name: Check REA artifact password secret
+        env:
+          REA_PW: ${{ secrets.REA_ARTIFACT_PASSWORD }}
+        shell: bash
+        run: |
+          if [ -n "$REA_PW" ]; then echo "HAS_REA_PW=true" >> "$GITHUB_ENV"; else echo "HAS_REA_PW=false" >> "$GITHUB_ENV"; fi
+
+      - name: Encrypt JADX output (only with password secret)
+        if: env.HAS_REA_PW == 'true'
+        env:
+          REA_PW: ${{ secrets.REA_ARTIFACT_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip -qr jadx-out.zip jadx-out
+          openssl enc -aes-256-cbc -salt -pbkdf2 -pass pass:"$REA_PW" -in jadx-out.zip -out jadx-out.zip.enc
+          ls -lh jadx-out.zip.enc
+
+      - name: Upload encrypted JADX artifact (optional, encrypted only)
+        if: env.HAS_REA_PW == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rea-jadx-encrypted
+          path: jadx-out.zip.enc
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload text report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rea-report
+          path: report/
+          retention-days: 14
+          if-no-files-found: error
