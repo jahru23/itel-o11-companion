@@ -16,6 +16,8 @@ keystore.properties
 *.apk
 *.aab
 
+__pycache__/
+
 # REA / decompiled third-party material - never commit
 jadx-out/
 evidence-bundle.json
