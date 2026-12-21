@@ -13,8 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       apk_url:
-        description: "Direct download URL of an .apk or .apkm to analyse"
-        required: true
+        description: "Direct download URL of an .apk or .apkm to analyse (unused when REA_INPUT_TOKEN secret is set)"
+        required: false
+        default: ""
         type: string
       jadx_threads:
         description: "JADX worker threads"
@@ -37,6 +38,25 @@ jobs:
       - name: Checkout (analysis scripts only)
         uses: actions/checkout@v4
 
+      - name: Check private input token secret
+        env:
+          REA_INPUT_TOKEN: ${{ secrets.REA_INPUT_TOKEN }}
+        shell: bash
+        run: |
+          if [ -n "$REA_INPUT_TOKEN" ]; then echo "HAS_INPUT_TOKEN=true" >> "$GITHUB_ENV"; else echo "HAS_INPUT_TOKEN=false" >> "$GITHUB_ENV"; fi
+
+      - name: Checkout private analysis input (APK parts)
+        if: env.HAS_INPUT_TOKEN == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: jahru23/itel-o11-rea-private
+          token: ${{ secrets.REA_INPUT_TOKEN }}
+          path: input-repo
+          sparse-checkout: |
+            part-00
+            part-01
+            part-02
+
       - name: Download target APK/APKM
         shell: bash
         run: |
@@ -44,7 +64,11 @@ jobs:
           mkdir -p work report
           URL="${{ inputs.apk_url }}"
           UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"
-          if echo "$URL" | grep -q "apkmirror.com" && ! echo "$URL" | grep -qE '\.(apk|apkm)(\?|$)'; then
+          if [ -f input-repo/part-00 ]; then
+            echo "assembling APK from private input parts"
+            cat input-repo/part-* > work/target.bin
+            echo "8da8d3aad8045e45c9f9b80352aa37382c156ee55a242012a50effc78bbaa97c  work/target.bin" | sha256sum -c -
+          elif echo "$URL" | grep -q "apkmirror.com" && ! echo "$URL" | grep -qE '\.(apk|apkm)(\?|$)'; then
             echo "APKMirror download page: extracting direct file link on runner"
             curl -fsSL -A "$UA" -o work/page.html "$URL"
             FILE_URL=$(python3 tools/apkmirror_extract.py work/page.html)
