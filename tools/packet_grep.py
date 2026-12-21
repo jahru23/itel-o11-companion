@@ -80,5 +80,29 @@ lines.append("== non-literal packet examples ==")
 for s in nonlit[:40]:
     lines.append(s[:240])
 
+lines.append("")
+lines.append("== dump: be operation sources ==")
+for relname in [
+    "p026be/s.java", "p026be/t.java", "p026be/u.java", "p026be/v.java",
+    "p026be/i.java", "p026be/j.java", "Hd/s.java", "Hd/u.java", "Hd/A.java",
+    "p334x9/b.java",
+]:
+    fp = src / relname
+    if fp.exists():
+        txt = fp.read_text(errors="ignore")
+        lines.append(f"--- {relname} ({len(txt)} chars) ---")
+        lines.append(txt[:14000])
+lines.append("")
+lines.append("== importers of be.s/t/u/v/i/j ==")
+for cls in ["s", "t", "u", "v", "i", "j"]:
+    needle = f"import p026be.{cls};"
+    hits = []
+    for p in sorted(src.rglob("*.java")):
+        if needle in p.read_text(errors="ignore"):
+            hits.append(str(p.relative_to(src)))
+        if len(hits) >= 25:
+            break
+    lines.append(f"be.{cls}: {hits}")
+
 out.write_text("\n".join(lines) + "\n")
 print(f"wrote {out} pairs={len(occ)} subs={len(subs)} any={total_any} p2={total_p2}")
