@@ -92,7 +92,7 @@ class FcHealthDecodeTest {
     @Test
     fun truncatedBlockRejected() {
         assertNull(FcHealthDecode.decodeBlocks(hex("0001357c"), 1))
-        assertNull(FcHealthDecode.decodeStepsMalformed())
+        assertNull(decodeStepsMalformed())
     }
 
     private fun decodeStepsMalformed(): List<FcStepRecord>? =
