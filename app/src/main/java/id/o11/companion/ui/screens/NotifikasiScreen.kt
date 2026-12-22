@@ -47,7 +47,7 @@ import id.o11.companion.ui.theme.O11Type
 import kotlinx.coroutines.launch
 
 private data class NotifApp(
-    val pkg: String,
+    val pkgs: List<String>,
     val glyph: String,
     val name: String,
     val sub: String,
@@ -56,10 +56,10 @@ private data class NotifApp(
 )
 
 private val NOTIF_APPS = listOf(
-    NotifApp("com.whatsapp", "W", "WhatsApp", "Pesan & panggilan", Color(0xFFE3F7EC), Color(0xFF1B9C5A)),
-    NotifApp("org.telegram.messenger", "T", "Telegram", "Pesan", Color(0xFFE6F1FD), Color(0xFF2F80D6)),
-    NotifApp("com.google.android.apps.messaging", "S", "Pesan", "SMS & MMS", Color(0xFFEAF1EE), Color(0xFF3F7A6B)),
-    NotifApp("com.google.android.gm", "E", "Email", "Gmail", Color(0xFFFDEEE8), Color(0xFFDD6340)),
+    NotifApp(listOf("com.whatsapp", "com.whatsapp.w4b"), "W", "WhatsApp", "Pesan & panggilan", Color(0xFFE3F7EC), Color(0xFF1B9C5A)),
+    NotifApp(listOf("org.telegram.messenger", "org.telegram.messenger.web"), "T", "Telegram", "Pesan", Color(0xFFE6F1FD), Color(0xFF2F80D6)),
+    NotifApp(listOf("com.google.android.apps.messaging", "com.android.mms"), "S", "Pesan", "SMS & MMS", Color(0xFFEAF1EE), Color(0xFF3F7A6B)),
+    NotifApp(listOf("com.google.android.gm"), "E", "Email", "Gmail", Color(0xFFFDEEE8), Color(0xFFDD6340)),
 )
 
 private fun isListenerEnabled(context: Context): Boolean {
@@ -163,8 +163,9 @@ fun NotifikasiScreen(
         O11Card(modifier = Modifier.fillMaxWidth(), radius = 24.dp) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp)) {
                 NOTIF_APPS.forEachIndexed { index, app ->
-                    val installed = remember(app.pkg) { isInstalled(context, app.pkg) }
-                    val checked = app.pkg in enabledPackages
+                    val installedPkg = remember(app.pkgs) { app.pkgs.firstOrNull { isInstalled(context, it) } }
+                    val installed = installedPkg != null
+                    val checked = installed && installedPkg in enabledPackages
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -186,9 +187,11 @@ fun NotifikasiScreen(
                             )
                         }
                         Toggle(
-                            checked = checked && installed,
+                            checked = checked,
                             onCheckedChange = { value ->
-                                scope.launch { prefs.setPackageEnabled(app.pkg, value) }
+                                installedPkg?.let { pkg ->
+                                    scope.launch { prefs.setPackageEnabled(pkg, value) }
+                                }
                             },
                             enabled = installed,
                         )

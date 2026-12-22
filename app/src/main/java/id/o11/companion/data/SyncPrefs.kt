@@ -53,6 +53,7 @@ class SyncPrefs(context: Context) {
         val DEFAULT_PACKAGES = setOf(
             "com.whatsapp",
             "org.telegram.messenger",
+            "org.telegram.messenger.web",
             "com.google.android.apps.messaging",
         )
 

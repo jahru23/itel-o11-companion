@@ -124,7 +124,7 @@ fun DiagnostikScreen(onBack: () -> Unit) {
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "Status ${state.name.lowercase()} · flags 0x00 · MTU 23" + if (healthActive) " · sync berjalan" else "",
+                        text = "Status ${stateLabel(state).lowercase()} · flags 0x00 · MTU 23" + if (healthActive) " · sync berjalan" else "",
                         style = O11Type.Tiny,
                         color = O11.Muted,
                     )

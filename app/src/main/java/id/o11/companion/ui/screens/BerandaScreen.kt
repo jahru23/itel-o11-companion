@@ -241,7 +241,6 @@ private fun statusLabel(state: ConnectionState, connected: Boolean): String = wh
     connected -> "Terhubung • BLE"
     state == ConnectionState.CONNECTING || state == ConnectionState.PRE_CONNECTING -> "Menghubungkan…"
     state == ConnectionState.BT_DISABLED -> "Bluetooth mati"
-    state == ConnectionState.NO_DEVICE -> "Bluetooth tidak tersedia"
     state == ConnectionState.ERROR -> "Gagal terhubung"
     else -> "Belum terhubung"
 }
