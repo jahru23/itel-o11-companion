@@ -95,8 +95,8 @@ class FcHealthDecodeTest {
         assertNull(FcHealthDecode.decodeStepsMalformed())
     }
 
-    private fun FcHealthDecode.Companion.decodeStepsMalformed(): List<FcStepRecord>? =
-        decodeStepHistory(hex("0003357d01e0000f04d2"))
+    private fun decodeStepsMalformed(): List<FcStepRecord>? =
+        FcHealthDecode.decodeStepHistory(hex("0003357d01e0000f04d2"))
 
     private fun LocalDateOf(y: Int, m: Int, d: Int): Long =
         java.time.LocalDate.of(y, m, d).toEpochDay()
