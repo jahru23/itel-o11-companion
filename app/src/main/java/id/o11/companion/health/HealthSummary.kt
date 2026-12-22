@@ -6,6 +6,9 @@ package id.o11.companion.health
  */
 data class HealthSummary(
     val steps: Long? = null,
+    val distanceMeters: Long? = null,
+    val caloriesKcal: Double? = null,
+    val activeMinutes: Int? = null,
     val heartRateBpm: Int? = null,
     val spo2Percent: Int? = null,
     val sleepMinutes: Int? = null,

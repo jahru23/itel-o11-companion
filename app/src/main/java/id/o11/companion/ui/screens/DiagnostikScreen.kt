@@ -12,9 +12,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,9 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import id.o11.companion.data.SyncPrefs
 import id.o11.companion.di.AppServices
-import id.o11.companion.ui.IconChip
 import id.o11.companion.ui.O11Card
 import id.o11.companion.ui.O11Icons
 import id.o11.companion.ui.SectionHeader
@@ -44,6 +47,7 @@ import id.o11.companion.ui.StatusPill
 import id.o11.companion.ui.theme.O11
 import id.o11.companion.ui.theme.O11Type
 import id.o11.protocol.ConnectionState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 @Composable
@@ -53,13 +57,16 @@ fun DiagnostikScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val state by manager.connectionState.collectAsState()
     val logs by manager.logs.collectAsState()
-    val userId by prefs.userId.collectAsState(initial = SyncPrefs.DEFAULT_USER_ID)
+    val prefState by prefs.state.collectAsState()
+    val userId = prefState.userId
     val healthActive by manager.healthSyncActive.collectAsState()
     val connected = state == ConnectionState.CONNECTED
-    val consoleScroll = rememberScrollState()
+    val listState = rememberLazyListState()
 
     LaunchedEffect(logs.size) {
-        consoleScroll.animateScrollTo(consoleScroll.maxValue)
+        if (logs.isNotEmpty()) {
+            listState.scrollToItem(logs.lastIndex)
+        }
     }
 
     Column(
@@ -67,6 +74,7 @@ fun DiagnostikScreen(onBack: () -> Unit) {
             .fillMaxSize()
             .background(O11.Bg)
             .statusBarsPadding()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
             .padding(top = 14.dp, bottom = 24.dp)
@@ -138,30 +146,33 @@ fun DiagnostikScreen(onBack: () -> Unit) {
         SectionHeader(title = "Probe cepat")
         Spacer(Modifier.height(10.dp))
 
-        val probes: List<Pair<String, () -> Unit>> = listOf(
-            "Bind kosong" to { scope.launch { manager.sendBindEmpty() } },
-            "Bind 10000" to { scope.launch { manager.sendBindAuth(userId) } },
-            "Kirim login" to { scope.launch { manager.sendLoginRequest(userId) } },
-            "Kirim profil" to { scope.launch { manager.sendUserInfo() } },
-            "Sinkron waktu" to { scope.launch { manager.sendTimeSync() } },
-            "Cek baterai" to { scope.launch { manager.requestBattery() } },
-            "Info perangkat" to { scope.launch { manager.requestDeviceConfig() } },
-            "Cari jam" to { scope.launch { manager.findWatch() } },
-            "Sync kesehatan" to { scope.launch { manager.sendHealthSweep() } },
-        )
-        probes.chunked(2).forEachIndexed { rowIndex, pair ->
+        val probeRows = remember(userId, scope, manager) {
+            val probes: List<Pair<String, () -> Unit>> = listOf(
+                "Bind kosong" to { scope.launch(Dispatchers.IO) { manager.sendBindEmpty() } },
+                "Bind 10000" to { scope.launch(Dispatchers.IO) { manager.sendBindAuth(userId) } },
+                "Kirim login" to { scope.launch(Dispatchers.IO) { manager.sendLoginRequest(userId) } },
+                "Kirim profil" to { scope.launch(Dispatchers.IO) { manager.sendUserInfo() } },
+                "Sinkron waktu" to { scope.launch(Dispatchers.IO) { manager.sendTimeSync() } },
+                "Cek baterai" to { scope.launch(Dispatchers.IO) { manager.requestBattery() } },
+                "Info perangkat" to { scope.launch(Dispatchers.IO) { manager.requestDeviceConfig() } },
+                "Cari jam" to { scope.launch(Dispatchers.IO) { manager.findWatch() } },
+                "Sync kesehatan" to { scope.launch(Dispatchers.IO) { manager.sendHealthSweep() } },
+            )
+            probes.chunked(2)
+        }
+        probeRows.forEachIndexed { rowIndex, pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 pair.forEachIndexed { colIndex, (label, action) ->
                     ProbeButton(
                         label = label,
-                        primary = rowIndex == probes.chunked(2).lastIndex && colIndex == pair.lastIndex,
+                        primary = rowIndex == probeRows.lastIndex && colIndex == pair.lastIndex,
                         onClick = action,
                         modifier = Modifier.weight(1f),
                     )
                 }
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
-            if (rowIndex < probes.chunked(2).lastIndex) Spacer(Modifier.height(12.dp))
+            if (rowIndex < probeRows.lastIndex) Spacer(Modifier.height(12.dp))
         }
 
         Spacer(Modifier.height(18.dp))
@@ -193,11 +204,12 @@ fun DiagnostikScreen(onBack: () -> Unit) {
                             color = O11.ConsoleMuted,
                         )
                     } else {
-                        Column(
-                            modifier = Modifier.fillMaxSize().verticalScroll(consoleScroll),
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
-                            logs.forEach { line ->
+                            itemsIndexed(logs) { _, line ->
                                 Text(
                                     text = line,
                                     style = O11Type.Mono.copy(color = logColor(line)),

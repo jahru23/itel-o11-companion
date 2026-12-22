@@ -1,20 +1,48 @@
 package id.o11.companion.data
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 
 private val Context.dataStore by preferencesDataStore(name = "sync_prefs")
 
-class SyncPrefs(context: Context) {
+@Immutable
+data class SyncPrefsState(
+    val lastSyncMillis: Long = 0L,
+    val autoSync: Boolean = true,
+    val syncOnConnect: Boolean = true,
+    val foregroundService: Boolean = false,
+    val autoLogin: Boolean = true,
+    val autoBind: Boolean = true,
+    val userId: String = SyncPrefs.DEFAULT_USER_ID,
+    val userName: String = SyncPrefs.DEFAULT_USER_NAME,
+    val enabledPackages: Set<String> = SyncPrefs.DEFAULT_PACKAGES,
+)
+
+class SyncPrefs(
+    context: Context,
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) {
     private val appContext = context.applicationContext
     private val data = appContext.dataStore.data
+
+    val state: StateFlow<SyncPrefsState> = data
+        .map { prefs -> prefs.toState() }
+        .stateIn(scope, SharingStarted.Eagerly, SyncPrefsState())
 
     val lastSyncMillis: Flow<Long> = data.map { it[LAST_SYNC_MILLIS] ?: 0L }
     val autoSync: Flow<Boolean> = data.map { it[AUTO_SYNC] ?: true }
@@ -25,6 +53,18 @@ class SyncPrefs(context: Context) {
     val userId: Flow<String> = data.map { it[USER_ID] ?: DEFAULT_USER_ID }
     val userName: Flow<String> = data.map { it[USER_NAME] ?: DEFAULT_USER_NAME }
     val enabledPackages: Flow<Set<String>> = data.map { it[ENABLED_PACKAGES] ?: DEFAULT_PACKAGES }
+
+    private fun Preferences.toState() = SyncPrefsState(
+        lastSyncMillis = this[LAST_SYNC_MILLIS] ?: 0L,
+        autoSync = this[AUTO_SYNC] ?: true,
+        syncOnConnect = this[SYNC_ON_CONNECT] ?: true,
+        foregroundService = this[FOREGROUND_SERVICE] ?: false,
+        autoLogin = this[AUTO_LOGIN] ?: true,
+        autoBind = this[AUTO_BIND] ?: true,
+        userId = this[USER_ID] ?: DEFAULT_USER_ID,
+        userName = this[USER_NAME] ?: DEFAULT_USER_NAME,
+        enabledPackages = this[ENABLED_PACKAGES] ?: DEFAULT_PACKAGES,
+    )
 
     suspend fun markSynced(nowMillis: Long = System.currentTimeMillis()) {
         appContext.dataStore.edit { prefs -> prefs[LAST_SYNC_MILLIS] = nowMillis }

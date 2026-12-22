@@ -30,12 +30,13 @@ import id.o11.companion.service.DeviceForegroundService
 import id.o11.companion.ui.screens.BerandaScreen
 import id.o11.companion.ui.screens.DiagnostikScreen
 import id.o11.companion.ui.screens.KesehatanScreen
-import id.o11.companion.ui.screens.NotifikasiScreen
 import id.o11.companion.ui.screens.PengaturanScreen
 import id.o11.companion.ui.screens.PerangkatScreen
 import id.o11.companion.ui.theme.O11
 import id.o11.protocol.ConnectionState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun O11App() {
@@ -47,6 +48,7 @@ fun O11App() {
     var tab by rememberSaveable { mutableStateOf(Tab.BERANDA) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var pendingScan by remember { mutableStateOf(false) }
+    var hcAvailable by remember { mutableStateOf(true) }
     var hcGranted by remember { mutableStateOf(false) }
 
     val hcPermissionLauncher = rememberLauncherForActivityResult(
@@ -55,9 +57,24 @@ fun O11App() {
         hcGranted = granted.containsAll(HealthWriter.REQUIRED_PERMISSIONS)
     }
 
+    LaunchedEffect(Unit) {
+        hcAvailable = withContext(Dispatchers.IO) {
+            runCatching { HealthWriter.isAvailable(context) }.getOrDefault(false)
+        }
+    }
+
     LaunchedEffect(tab) {
         if (tab == Tab.KESEHATAN) {
-            val granted = runCatching { HealthWriter.grantedPermissions(context) }.getOrDefault(emptySet())
+            val (available, granted) = withContext(Dispatchers.IO) {
+                val avail = runCatching { HealthWriter.isAvailable(context) }.getOrDefault(false)
+                val perms = if (avail) {
+                    runCatching { HealthWriter.grantedPermissions(context) }.getOrDefault(emptySet())
+                } else {
+                    emptySet()
+                }
+                avail to perms
+            }
+            hcAvailable = available
             hcGranted = granted.containsAll(HealthWriter.REQUIRED_PERMISSIONS)
         }
     }
@@ -80,54 +97,106 @@ fun O11App() {
             } else {
                 result[Manifest.permission.ACCESS_FINE_LOCATION] == true
             }
-            if (granted) scope.launch { manager.scanAndConnect() }
+            if (granted) scope.launch(Dispatchers.IO) { manager.scanAndConnect() }
         }
     }
 
-    val startScan: () -> Unit = {
-        val missing = blePermissions.filter {
-            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isEmpty()) {
-            scope.launch { manager.scanAndConnect() }
-        } else {
-            pendingScan = true
-            permissionLauncher.launch(missing.toTypedArray())
+    val startScan: () -> Unit = remember(context, scope, manager, blePermissions) {
+        {
+            val missing = blePermissions.filter {
+                ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+            }
+            if (missing.isEmpty()) {
+                scope.launch(Dispatchers.IO) { manager.scanAndConnect() }
+            } else {
+                pendingScan = true
+                permissionLauncher.launch(missing.toTypedArray())
+            }
         }
     }
 
-    val openHealthConnect: () -> Unit = {
-        val intent = Intent("androidx.health.ACTION_HEALTH_CONNECT_SETTINGS")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(intent) }.onFailure {
+    val openHealthConnect: () -> Unit = remember(context) {
+        {
+            val intent = Intent("androidx.health.ACTION_HEALTH_CONNECT_SETTINGS")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(intent) }.onFailure {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:com.google.android.apps.healthdata")
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }
+        }
+    }
+
+    val openNotificationAccess: () -> Unit = remember(context) {
+        {
             runCatching {
                 context.startActivity(
-                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:com.google.android.apps.healthdata"))
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
             }
         }
     }
 
-    val openNotificationAccess: () -> Unit = {
-        runCatching {
-            context.startActivity(
-                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
+    val handleForegroundService: (Boolean) -> Unit = remember(context, scope, prefs) {
+        { enabled ->
+            scope.launch(Dispatchers.IO) { prefs.setForegroundService(enabled) }
+            if (enabled) {
+                DeviceForegroundService.start(context)
+            } else {
+                context.stopService(Intent(context, DeviceForegroundService::class.java))
+            }
         }
     }
 
-    val handleForegroundService: (Boolean) -> Unit = { enabled ->
-        scope.launch { prefs.setForegroundService(enabled) }
-        if (enabled) {
-            DeviceForegroundService.start(context)
-        } else {
-            context.stopService(Intent(context, DeviceForegroundService::class.java))
+    val onOpenHealth: () -> Unit = remember { { tab = Tab.KESEHATAN } }
+    val onOpenNotifications: () -> Unit = remember { { tab = Tab.PERANGKAT } }
+    val onOpenProfile: () -> Unit = remember { { tab = Tab.PENGATURAN } }
+    val onOpenDiagnostics: () -> Unit = remember { { showDiagnostics = true } }
+    val onCloseDiagnostics: () -> Unit = remember { { showDiagnostics = false } }
+    val onSyncHealth: () -> Unit = remember(scope, manager) {
+        { scope.launch(Dispatchers.IO) { manager.sendHealthSweep() } }
+    }
+    val onSyncTime: () -> Unit = remember(scope, manager) {
+        { scope.launch(Dispatchers.IO) { manager.sendTimeSync() } }
+    }
+    val onFindWatch: () -> Unit = remember(scope, manager, startScan) {
+        {
+            if (manager.connectionState.value == ConnectionState.CONNECTED) {
+                scope.launch(Dispatchers.IO) { manager.findWatch() }
+            } else {
+                startScan()
+            }
         }
+    }
+    val onDisconnect: () -> Unit = remember(scope, manager) {
+        { scope.launch(Dispatchers.IO) { manager.disconnect() } }
+    }
+    val onRequestHealthPermissions: () -> Unit = remember(hcPermissionLauncher) {
+        { hcPermissionLauncher.launch(HealthWriter.REQUIRED_PERMISSIONS) }
+    }
+    val onSendTestNotification: () -> Unit = remember(scope, manager, context) {
+        {
+            scope.launch(Dispatchers.IO) {
+                manager.pushNotification(
+                    context.packageName,
+                    "Orbis",
+                    "Tes notifikasi ke jam",
+                )
+            }
+        }
+    }
+    val onSendProfile: () -> Unit = remember(scope, manager) {
+        { scope.launch(Dispatchers.IO) { manager.sendUserInfo() } }
     }
 
     if (showDiagnostics) {
-        DiagnostikScreen(onBack = { showDiagnostics = false })
+        DiagnostikScreen(onBack = onCloseDiagnostics)
         return
     }
 
@@ -135,53 +204,35 @@ fun O11App() {
         Box(Modifier.weight(1f)) {
             when (tab) {
                 Tab.BERANDA -> BerandaScreen(
-                    onOpenHealth = { tab = Tab.KESEHATAN },
-                    onSyncHealth = { scope.launch { manager.sendHealthSweep() } },
-                    onSyncTime = { scope.launch { manager.sendTimeSync() } },
-                    onFindWatch = {
-                        if (manager.connectionState.value == ConnectionState.CONNECTED) {
-                            scope.launch { manager.findWatch() }
-                        } else {
-                            startScan()
-                        }
-                    },
-                    onOpenNotifications = { tab = Tab.NOTIFIKASI },
-                    onOpenProfile = { tab = Tab.PENGATURAN },
+                    onOpenHealth = onOpenHealth,
+                    onSyncHealth = onSyncHealth,
+                    onSyncTime = onSyncTime,
+                    onFindWatch = onFindWatch,
+                    onOpenNotifications = onOpenNotifications,
+                    onOpenProfile = onOpenProfile,
                 )
 
                 Tab.PERANGKAT -> PerangkatScreen(
                     onScan = startScan,
-                    onDisconnect = { scope.launch { manager.disconnect() } },
-                    onOpenDiagnostics = { showDiagnostics = true },
+                    onDisconnect = onDisconnect,
+                    onOpenDiagnostics = onOpenDiagnostics,
+                    onOpenNotificationSettings = openNotificationAccess,
+                    onSendTestNotification = onSendTestNotification,
                 )
 
                 Tab.KESEHATAN -> KesehatanScreen(
+                    hcAvailable = hcAvailable,
                     hcGranted = hcGranted,
-                    onRequestHealthPermissions = {
-                        hcPermissionLauncher.launch(HealthWriter.REQUIRED_PERMISSIONS)
-                    },
+                    onRequestHealthPermissions = onRequestHealthPermissions,
                     onOpenHealthConnect = openHealthConnect,
                 )
 
-                Tab.NOTIFIKASI -> NotifikasiScreen(
-                    onOpenSettings = openNotificationAccess,
-                    onSendTest = {
-                        scope.launch {
-                            manager.pushNotification(
-                                context.packageName,
-                                "O11 Companion",
-                                "Tes notifikasi ke jam",
-                            )
-                        }
-                    },
-                )
-
                 Tab.PENGATURAN -> PengaturanScreen(
-                    onSendProfile = { scope.launch { manager.sendUserInfo() } },
+                    onSendProfile = onSendProfile,
                     onForegroundServiceChange = handleForegroundService,
                 )
             }
         }
-        BottomNav(selected = tab, onSelect = { tab = it })
+        BottomNav(selected = tab, onSelect = remember { { tab = it } })
     }
 }

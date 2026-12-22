@@ -22,7 +22,9 @@ import id.o11.protocol.FcStreamParser
 import id.o11.protocol.FcTime
 import id.o11.protocol.UserProfile
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -261,7 +263,14 @@ class DeviceManager(
             log("Total hari ini tidak bisa didecode (${payload.size} B)")
             return
         }
-        _health.update { it.copy(steps = totals.steps) }
+        _health.update {
+            it.copy(
+                steps = totals.steps,
+                distanceMeters = totals.distanceMeters,
+                caloriesKcal = totals.caloriesMilli / 1000.0,
+                activeMinutes = totals.activeMinutes,
+            )
+        }
         log(
             "✓ Total hari ini: ${totals.steps} langkah · ${totals.distanceMeters} m · " +
                 "${totals.caloriesMilli / 1000.0} kkal" +
@@ -390,7 +399,7 @@ class DeviceManager(
         logHealthWrite("tidur ${stages.size} tahap ditulis ($clientId)", result)
     }
 
-    private suspend fun sendPacket(packet: FcPacket, label: String) {
+    private suspend fun sendPacket(packet: FcPacket, label: String) = withContext(Dispatchers.IO) {
         val seq = fcSeq.getAndIncrement()
         val wire = FcFrame.encode(packet, seq = seq)
         transport.writeRaw(wire)
@@ -405,39 +414,43 @@ class DeviceManager(
         }
     }
 
-    suspend fun scanAndConnect() = connectMutex.withLock {
-        val current = connectionState.value
-        if (current == ConnectionState.CONNECTED ||
-            current == ConnectionState.CONNECTING ||
-            current == ConnectionState.PRE_CONNECTING
-        ) {
-            log("Sudah terhubung / sedang menyambung")
-            return@withLock
-        }
-        try {
-            log("Memindai jam di sekitar…")
-            val candidates = transport.scanOnce()
-            if (candidates.isEmpty()) {
-                log("Tidak ada perangkat BLE ditemukan. Dekatkan jam O11 ke HP.")
+    suspend fun scanAndConnect() = withContext(Dispatchers.IO) {
+        connectMutex.withLock {
+            val current = connectionState.value
+            if (current == ConnectionState.CONNECTED ||
+                current == ConnectionState.CONNECTING ||
+                current == ConnectionState.PRE_CONNECTING
+            ) {
+                log("Sudah terhubung / sedang menyambung")
                 return@withLock
             }
-            val target = pickTarget(candidates)
-            log("Menghubungkan ke ${target.name ?: target.address}…")
-            transport.connect(target)
-            _deviceName.value = target.name ?: "itel ISW-O11"
-            _address.value = target.address
-            log("Terhubung ke ${target.name ?: target.address}")
-            requestBattery()
-            delay(200)
-            requestDeviceConfig()
-        } catch (e: Exception) {
-            log("Gagal: ${e.message}")
+            try {
+                log("Memindai jam di sekitar…")
+                val candidates = transport.scanOnce()
+                if (candidates.isEmpty()) {
+                    log("Tidak ada perangkat BLE ditemukan. Dekatkan jam O11 ke HP.")
+                    return@withLock
+                }
+                val target = pickTarget(candidates)
+                log("Menghubungkan ke ${target.name ?: target.address}…")
+                transport.connect(target)
+                _deviceName.value = target.name ?: "itel ISW-O11"
+                _address.value = target.address
+                log("Terhubung ke ${target.name ?: target.address}")
+                requestBattery()
+                delay(200)
+                requestDeviceConfig()
+            } catch (e: Exception) {
+                log("Gagal: ${e.message}")
+            }
         }
     }
 
-    suspend fun disconnect() = connectMutex.withLock {
-        runCatching { transport.disconnect() }
-        log("Terputus")
+    suspend fun disconnect() = withContext(Dispatchers.IO) {
+        connectMutex.withLock {
+            runCatching { transport.disconnect() }
+            log("Terputus")
+        }
     }
 
     suspend fun pushNotification(pkg: String, title: String?, text: String?) {
@@ -493,15 +506,15 @@ class DeviceManager(
      * chunks with zeros and never closes that stream. Raw payloads go to
      * Logcat tag O11Fc.
      */
-    suspend fun sendHealthSweep() {
+    suspend fun sendHealthSweep() = withContext(Dispatchers.IO) {
         if (!sweepRunning.compareAndSet(false, true)) {
             log("Sync kesehatan masih berjalan")
-            return
+            return@withContext
         }
         if (connectionState.value != ConnectionState.CONNECTED) {
             sweepRunning.set(false)
             log("Belum terhubung — sync kesehatan dibatalkan")
-            return
+            return@withContext
         }
         try {
             if (System.currentTimeMillis() - lastBatteryAtMs > 10_000L) {

@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import id.o11.companion.R
 import id.o11.companion.di.AppServices
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,10 +33,10 @@ class DeviceForegroundService : Service() {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Perangkat", NotificationManager.IMPORTANCE_LOW)
         )
-        startForegroundWithState("O11 Companion", "Menunggu jam…")
+        startForegroundWithState("Orbis", "Menunggu jam…")
         scope.launch {
             AppServices.deviceManager.connectionState.collectLatest { state ->
-                val name = AppServices.deviceManager.deviceName.value ?: "O11 Companion"
+                val name = AppServices.deviceManager.deviceName.value ?: "Orbis"
                 startForegroundWithState(name, state.name)
             }
         }
@@ -52,7 +53,7 @@ class DeviceForegroundService : Service() {
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_orbis)
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= 29) {

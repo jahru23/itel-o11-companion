@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,11 +36,16 @@ import id.o11.companion.ui.theme.O11Type
 
 enum class Tab(val label: String, val icon: ImageVector) {
     BERANDA("Beranda", O11Icons.Home),
-    PERANGKAT("Perangkat", O11Icons.Watch),
     KESEHATAN("Kesehatan", O11Icons.Heart),
-    NOTIFIKASI("Notifikasi", O11Icons.Bell),
+    PERANGKAT("Perangkat", O11Icons.Watch),
     PENGATURAN("Pengaturan", O11Icons.Sliders),
 }
+
+private val ToggleShape = RoundedCornerShape(13.dp)
+private val PillShape = RoundedCornerShape(13.dp)
+private val ActionShape = RoundedCornerShape(8.dp)
+private val NavItemShape = RoundedCornerShape(16.dp)
+private val NavPillShape = RoundedCornerShape(15.dp)
 
 @Composable
 fun O11Card(
@@ -49,7 +55,7 @@ fun O11Card(
     bordered: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val shape = RoundedCornerShape(radius)
+    val shape = remember(radius) { RoundedCornerShape(radius) }
     Box(
         modifier = modifier
             .clip(shape)
@@ -67,7 +73,7 @@ fun O11Button(
     height: Dp = 48.dp,
     fontSize: TextUnit = 13.5.sp,
 ) {
-    val shape = RoundedCornerShape(height / 2)
+    val shape = remember(height) { RoundedCornerShape(height / 2) }
     Box(
         modifier = modifier
             .height(height)
@@ -98,7 +104,7 @@ fun Toggle(
     Box(
         modifier = modifier
             .size(44.dp, 26.dp)
-            .clip(RoundedCornerShape(13.dp))
+            .clip(ToggleShape)
             .background(
                 when {
                     !enabled -> O11.TrackOff.copy(alpha = 0.6f)
@@ -131,7 +137,7 @@ fun StatusPill(
     Row(
         modifier = modifier
             .height(26.dp)
-            .clip(RoundedCornerShape(13.dp))
+            .clip(PillShape)
             .background(bg)
             .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
@@ -154,10 +160,11 @@ fun IconChip(
     iconSize: Dp = 18.dp,
     radius: Dp = 12.dp,
 ) {
+    val shape = remember(radius) { RoundedCornerShape(radius) }
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(radius))
+            .clip(shape)
             .background(bg),
         contentAlignment = Alignment.Center,
     ) {
@@ -183,7 +190,7 @@ fun SectionHeader(
                 style = O11Type.Sub.copy(fontWeight = FontWeight.SemiBold),
                 color = O11.Accent,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(ActionShape)
                     .clickable(enabled = onAction != null) { onAction?.invoke() }
                     .padding(horizontal = 4.dp, vertical = 2.dp),
             )
@@ -240,7 +247,7 @@ fun BottomNav(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(NavItemShape)
                         .clickable { onSelect(tab) }
                         .padding(vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -248,8 +255,8 @@ fun BottomNav(
                     Box(
                         modifier = Modifier
                             .width(48.dp)
-                            .height(30.dp)
-                            .clip(RoundedCornerShape(15.dp))
+                            .height(28.dp)
+                            .clip(NavPillShape)
                             .background(if (active) O11.Mint else Color.Transparent),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -257,17 +264,19 @@ fun BottomNav(
                             imageVector = tab.icon,
                             contentDescription = tab.label,
                             tint = if (active) O11.Accent else O11.Muted,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = tab.label,
-                        fontSize = 10.5.sp,
+                        fontSize = 11.sp,
                         lineHeight = 14.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                         color = if (active) O11.Accent else O11.Muted,
                         textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
