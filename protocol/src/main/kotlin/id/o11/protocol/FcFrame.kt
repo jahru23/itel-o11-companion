@@ -203,15 +203,127 @@ data class FcBattery(
     val percent: Int,
 )
 
-/** Operation packet builders observed in FitCloudPro (`be.w` user info, `device` battery). */
+/** Numbered capability bits from cmd2/key33 (0x21) device info sub-TLV 0x11. */
+object FcFeature {
+    const val HEART_RATE_HISTORY: Int = 0
+    const val SPO2_HISTORY: Int = 1
+    const val BLOOD_PRESSURE_HISTORY: Int = 2
+    const val RESPIRATION_HISTORY: Int = 3
+    const val ECG: Int = 5
+    const val TEMPERATURE_HISTORY: Int = 10
+    const val STRESS_HISTORY: Int = 13
+    const val BLOOD_PRESSURE_EXTRA_BYTE: Int = 21
+    const val MEASURED_HISTORY: Int = 22
+    const val STEP_DISTANCE_AND_CALORIES: Int = 259
+    const val TIMED_SLEEP: Int = 268
+    const val EVENING_SLEEP_DAY: Int = 522
+    const val STEP_ACTIVE_MINUTES: Int = 539
+    const val HEART_RATE_LIST: Int = 540
+    const val EXTRA_FIRMWARE: Int = 552
+}
+
+/** Device info decoded from the first sub-TLV (`[0x11][len][info]`) of cmd2/key33. */
+class FcDeviceInfo(
+    val modelId: ByteArray,
+    val firmware: ByteArray,
+    val features: Set<Int>,
+) {
+    fun supports(feature: Int): Boolean = feature in features
+
+    fun firmwareVersion(): String =
+        "%x.%x.%x".format(
+            firmware[2].toInt() and 0x0F,
+            (firmware[3].toInt() and 0xFF) shr 4,
+            firmware[3].toInt() and 0x0F,
+        )
+
+    fun modelHex(): String = modelId.joinToString("") { "%02X".format(it) }
+
+    fun supportedHealthLabels(): List<String> = buildList {
+        if (supports(FcFeature.HEART_RATE_HISTORY)) add("Detak jantung")
+        if (supports(FcFeature.SPO2_HISTORY)) add("SpO₂")
+        if (supports(FcFeature.BLOOD_PRESSURE_HISTORY)) add("Tekanan darah")
+        if (supports(FcFeature.TEMPERATURE_HISTORY)) add("Suhu")
+        if (supports(FcFeature.STRESS_HISTORY)) add("Stres")
+        if (supports(FcFeature.ECG)) add("EKG")
+    }
+
+    override fun equals(other: Any?): Boolean =
+        other is FcDeviceInfo &&
+            modelId.contentEquals(other.modelId) &&
+            firmware.contentEquals(other.firmware) &&
+            features == other.features
+
+    override fun hashCode(): Int {
+        var result = modelId.contentHashCode()
+        result = 31 * result + firmware.contentHashCode()
+        result = 31 * result + features.hashCode()
+        return result
+    }
+
+    override fun toString(): String =
+        "FcDeviceInfo(model=${modelHex()}, fw=${firmwareVersion()}, features=${features.size})"
+}
+
+/** Operation packet builders observed in FitCloudPro (`be.w` user info, `device` battery/config). */
 object FcOps {
     const val CMD_SETTINGS: Int = 2
     const val KEY_BATTERY_REQUEST: Int = 0x1B
     const val KEY_BATTERY_REPLY: Int = 0x1C
+    const val KEY_CONFIG_REQUEST: Int = 0x20
+    const val KEY_CONFIG_REPLY: Int = 0x21
     const val KEY_DEVICE_MESSAGE: Int = 0xCA
+
+    private const val SUB_TLV_DEVICE_INFO: Int = 0x11
+    private const val DEVICE_INFO_MIN_LEN: Int = 38
+    private val INVERTED_FEATURES = setOf(18, 256, 294)
 
     /** cmd 2 / key 27: request current battery state. */
     fun batteryRequest(): FcPacket = FcPacket(cmdId = CMD_SETTINGS, keyId = KEY_BATTERY_REQUEST)
+
+    /** cmd 2 / key 32 (0x20): request device info and configuration blocks. */
+    fun configRequest(): FcPacket = FcPacket(cmdId = CMD_SETTINGS, keyId = KEY_CONFIG_REQUEST)
+
+    /** Decode cmd 2 / key 33 (0x21) first sub-TLV (`0x11`) into [FcDeviceInfo]. */
+    fun decodeDeviceInfo(packet: FcPacket): FcDeviceInfo? {
+        if (packet.cmdId != CMD_SETTINGS || packet.keyId != KEY_CONFIG_REPLY) return null
+        val p = packet.payload
+        if (p.size < 2) return null
+        if ((p[0].toInt() and 0xFF) != SUB_TLV_DEVICE_INFO) return null
+        val length = p[1].toInt() and 0xFF
+        if (length < DEVICE_INFO_MIN_LEN || p.size < 2 + length) return null
+        val info = p.copyOfRange(2, 2 + length)
+        val modelId = info.copyOfRange(0, 6)
+        val firmware = info.copyOfRange(24, 28)
+
+        val flagged = mutableSetOf<Int>()
+        addFlaggedBits(flagged, info, indices = 9 downTo 6, base = 0)
+        addFlaggedBits(flagged, info, indices = 37 downTo 32, base = 256)
+        if (info.size > 38) {
+            val extCount = info[38].toInt() and 0xFF
+            if (39 + extCount > info.size) return null
+            addFlaggedBits(flagged, info, indices = 39 until (39 + extCount), base = 512)
+        }
+        val features = mutableSetOf<Int>()
+        for (bit in flagged) {
+            if (bit !in INVERTED_FEATURES) features += bit
+        }
+        for (bit in INVERTED_FEATURES) {
+            if (bit !in flagged) features += bit
+        }
+        return FcDeviceInfo(modelId = modelId, firmware = firmware, features = features)
+    }
+
+    private fun addFlaggedBits(out: MutableSet<Int>, info: ByteArray, indices: IntProgression, base: Int) {
+        var first = base
+        for (idx in indices) {
+            val byte = info[idx].toInt() and 0xFF
+            for (bit in 0 until 8) {
+                if ((byte shr bit) and 1 == 1) out += first + bit
+            }
+            first += 8
+        }
+    }
 
     /** Decode cmd 2 / key 28 reply or cmd 2 / key 202 subtype 1 device message. */
     fun decodeBattery(packet: FcPacket): FcBattery? {

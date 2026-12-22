@@ -171,6 +171,37 @@ class FcFrameTest {
     }
 
     @Test
+    fun deviceInfoRequestAndDecode() {
+        val req = FcOps.configRequest()
+        assertEquals(2, req.cmdId)
+        assertEquals(0x20, req.keyId)
+        assertEquals(0, req.payload.size)
+
+        val hex = "112b01020304050600040003000000000000000000000000000000000123" +
+            "000000000000000010080400080018140100"
+        val bytes = ByteArray(hex.length / 2) { i ->
+            hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        val info = FcOps.decodeDeviceInfo(FcPacket(2, 0x21, bytes))
+        assertNotNull(info)
+        info!!
+        assertEquals("1.2.3", info.firmwareVersion())
+        assertEquals("010203040506", info.modelHex())
+        assertTrue(info.supports(FcFeature.HEART_RATE_HISTORY))
+        assertTrue(info.supports(FcFeature.SPO2_HISTORY))
+        assertTrue(!info.supports(FcFeature.BLOOD_PRESSURE_HISTORY))
+        assertTrue(!info.supports(18))
+        assertTrue(info.supports(256))
+        assertTrue(info.supports(294))
+
+        assertNull(FcOps.decodeDeviceInfo(FcPacket(5, 0x21, bytes)))
+        assertNull(FcOps.decodeDeviceInfo(FcPacket(2, 0x20, bytes)))
+        assertNull(FcOps.decodeDeviceInfo(FcPacket(2, 0x21, byteArrayOf(0x12, 40) + ByteArray(40))))
+        assertNull(FcOps.decodeDeviceInfo(FcPacket(2, 0x21, byteArrayOf(0x11, 37) + ByteArray(37))))
+        assertNull(FcOps.decodeDeviceInfo(FcPacket(2, 0x21, byteArrayOf(0x11, 40) + ByteArray(10))))
+    }
+
+    @Test
     fun corruptedPayloadDropped() {
         val wire = FcFrame.encode(FcPacket(1, 1, byteArrayOf(1, 2, 3)), seq = 0)
         wire[wire.size - 1] = (wire[wire.size - 1].toInt() xor 0xFF).toByte()

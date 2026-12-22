@@ -50,9 +50,13 @@ fun PerangkatScreen(
     val state by manager.connectionState.collectAsState()
     val deviceName by manager.deviceName.collectAsState()
     val address by manager.address.collectAsState()
+    val battery by manager.battery.collectAsState()
+    val deviceInfo by manager.deviceInfo.collectAsState()
     val lastSync by prefs.lastSyncMillis.collectAsState(initial = 0L)
     val autoSync by prefs.autoSync.collectAsState(initial = true)
     val connected = state == ConnectionState.CONNECTED
+    val batteryLabel = battery?.let { (if (it.charging) "⚡ " else "") + "${it.percent}%" } ?: "—%"
+    val batteryFraction = ((battery?.percent ?: 0) / 100f).coerceIn(0f, 1f)
 
     ScreenFrame {
         // Header
@@ -127,10 +131,20 @@ fun PerangkatScreen(
                     Spacer(Modifier.height(12.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Baterai", style = O11Type.Label, color = O11.Muted, modifier = Modifier.weight(1f))
-                        Text("—%", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = O11.Ink)
+                        Text(batteryLabel, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = O11.Ink)
                     }
                     Spacer(Modifier.height(6.dp))
-                    Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(3.5.dp)).background(O11.Surface))
+                    Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(3.5.dp)).background(O11.Surface)) {
+                        if (batteryFraction > 0f) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(batteryFraction)
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(3.5.dp))
+                                    .background(O11.Accent)
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = if (lastSync > 0L) "Sinkron ${formatRelative(lastSync)}" else if (autoSync) "Sinkron otomatis aktif" else "Sinkron otomatis nonaktif",
@@ -148,7 +162,15 @@ fun PerangkatScreen(
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
                 InfoRow(label = "Alamat BLE", value = address ?: "—")
                 InfoDivider()
-                InfoRow(label = "MAC klasik", value = "—")
+                InfoRow(
+                    label = "Firmware",
+                    value = deviceInfo?.let { "v${it.firmwareVersion()} · ${it.modelHex()}" } ?: "—",
+                )
+                InfoDivider()
+                InfoRow(
+                    label = "Sensor didukung",
+                    value = deviceInfo?.supportedHealthLabels()?.joinToString(" · ")?.ifEmpty { "Dasar" } ?: "—",
+                )
                 InfoDivider()
                 InfoRow(label = "Terakhir terhubung", value = if (connected) "Sesi aktif" else if (address != null) "Tersimpan" else "—")
             }

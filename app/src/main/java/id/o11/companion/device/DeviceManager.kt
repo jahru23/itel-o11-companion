@@ -11,6 +11,7 @@ import id.o11.protocol.ConnectionState
 import id.o11.protocol.DeviceCandidate
 import id.o11.protocol.FcAuth
 import id.o11.protocol.FcBattery
+import id.o11.protocol.FcDeviceInfo
 import id.o11.protocol.FcFrame
 import id.o11.protocol.FcHealth
 import id.o11.protocol.FcHealthDecode
@@ -68,6 +69,11 @@ class DeviceManager(
 
     private val _battery = MutableStateFlow<FcBattery?>(null)
     val battery: StateFlow<FcBattery?> = _battery.asStateFlow()
+
+    private val _deviceInfo = MutableStateFlow<FcDeviceInfo?>(null)
+    val deviceInfo: StateFlow<FcDeviceInfo?> = _deviceInfo.asStateFlow()
+
+    private var lastBatteryAtMs: Long = 0L
 
     private val _healthSyncActive = MutableStateFlow(false)
     val healthSyncActive: StateFlow<Boolean> = _healthSyncActive.asStateFlow()
@@ -157,7 +163,13 @@ class DeviceManager(
         }
         FcOps.decodeBattery(packet)?.let { bat ->
             _battery.value = bat
+            lastBatteryAtMs = System.currentTimeMillis()
             log("✓ Baterai: ${bat.percent}%${if (bat.charging) " (mengisi)" else ""}")
+        }
+        FcOps.decodeDeviceInfo(packet)?.let { info ->
+            _deviceInfo.value = info
+            val labels = info.supportedHealthLabels().joinToString(", ").ifEmpty { "dasar" }
+            log("✓ Info perangkat: FW ${info.firmwareVersion()} · fitur: $labels (${info.features.size} flag)")
         }
         val preview = hex(packet.payload, 20)
         val suffix = if (packet.payload.size > 20) " …" else ""
@@ -198,7 +210,7 @@ class DeviceManager(
             3 -> {
                 val readings = FcHealthDecode.decodeByteHistory(data)
                 val bpm = readings?.maxByOrNull { it.order }?.value
-                if (bpm != null && readings != null) {
+                if (bpm != null) {
                     _health.update { it.copy(heartRateBpm = bpm) }
                     log("✓ Detak jantung: $bpm bpm (${readings.size} sampel)")
                     writeHeartRateToHealthConnect(type, readings)
@@ -209,7 +221,7 @@ class DeviceManager(
             4 -> {
                 val readings = FcHealthDecode.decodeByteHistory(data)
                 val percent = readings?.maxByOrNull { it.order }?.value
-                if (percent != null && readings != null) {
+                if (percent != null) {
                     _health.update { it.copy(spo2Percent = percent) }
                     log("✓ SpO₂: $percent% (${readings.size} sampel)")
                     writeSpo2ToHealthConnect(type, readings)
@@ -220,7 +232,7 @@ class DeviceManager(
             131 -> {
                 val readings = FcHealthDecode.decodeMeasuredHistory(data)
                 val bpm = readings?.maxByOrNull { it.order }?.value
-                if (bpm != null && readings != null) {
+                if (bpm != null) {
                     _health.update { it.copy(heartRateBpm = bpm) }
                     log("✓ Detak jantung terukur: $bpm bpm (${readings.size} sampel)")
                     writeHeartRateToHealthConnect(type, readings)
@@ -231,7 +243,7 @@ class DeviceManager(
             132 -> {
                 val readings = FcHealthDecode.decodeMeasuredHistory(data)
                 val percent = readings?.maxByOrNull { it.order }?.value
-                if (percent != null && readings != null) {
+                if (percent != null) {
                     _health.update { it.copy(spo2Percent = percent) }
                     log("✓ SpO₂ terukur: $percent% (${readings.size} sampel)")
                     writeSpo2ToHealthConnect(type, readings)
@@ -416,6 +428,8 @@ class DeviceManager(
             _address.value = target.address
             log("Terhubung ke ${target.name ?: target.address}")
             requestBattery()
+            delay(200)
+            requestDeviceConfig()
         } catch (e: Exception) {
             log("Gagal: ${e.message}")
         }
@@ -452,6 +466,8 @@ class DeviceManager(
 
     suspend fun requestBattery() = probe("baterai") { FcOps.batteryRequest() }
 
+    suspend fun requestDeviceConfig() = probe("info perangkat") { FcOps.configRequest() }
+
     suspend fun sendTimeSync() = probe("sinkron waktu") {
         FcTime.timeSyncPacket(System.currentTimeMillis(), ZoneId.systemDefault())
     }
@@ -479,8 +495,10 @@ class DeviceManager(
             return
         }
         try {
-            requestBattery()
-            delay(300)
+            if (System.currentTimeMillis() - lastBatteryAtMs > 10_000L) {
+                requestBattery()
+                delay(300)
+            }
             val types = listOf(1, 2, 3, 4, 5, 17, 18, 131, 132)
             for (type in types) {
                 requestHealthType(type)

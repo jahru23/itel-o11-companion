@@ -145,6 +145,7 @@ fun DiagnostikScreen(onBack: () -> Unit) {
             "Kirim profil" to { scope.launch { manager.sendUserInfo() } },
             "Sinkron waktu" to { scope.launch { manager.sendTimeSync() } },
             "Cek baterai" to { scope.launch { manager.requestBattery() } },
+            "Info perangkat" to { scope.launch { manager.requestDeviceConfig() } },
             "Sync kesehatan" to { scope.launch { manager.sendHealthSweep() } },
         )
         probes.chunked(2).forEachIndexed { rowIndex, pair ->
