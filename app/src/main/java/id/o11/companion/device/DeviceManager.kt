@@ -64,6 +64,7 @@ class DeviceManager(
     private val fcSeq = AtomicInteger(0)
     private val fcParser = FcStreamParser()
     private val connectMutex = Mutex()
+    private val sweepRunning = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init {
         scope.launch {
@@ -227,6 +228,11 @@ class DeviceManager(
      * between requests, then today's running totals. Raw payloads go to Logcat tag O11Fc.
      */
     suspend fun sendHealthSweep() {
+        if (!sweepRunning.compareAndSet(false, true)) {
+            log("Sync kesehatan masih berjalan")
+            return
+        }
+        try {
         val types = listOf(1, 2, 3, 4, 5, 6, 17, 18, 131, 132)
         for (type in types) {
             sendHealthProbe(type)
@@ -242,6 +248,9 @@ class DeviceManager(
         probe("total hari ini") { FcHealth.todayTotalsRequest() }
         delay(600)
         probe("ukuran data") { FcHealth.syncSizeRequest() }
+        } finally {
+            sweepRunning.set(false)
+        }
     }
 
     private fun pickTarget(candidates: List<DeviceCandidate>): DeviceCandidate {
