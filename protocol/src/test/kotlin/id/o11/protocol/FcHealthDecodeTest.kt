@@ -34,7 +34,7 @@ class FcHealthDecodeTest {
     @Test
     fun byteHistoryReadsThreeRecordsAndDropsZeros() {
         // 2026-11-28 start 23:00 interval 30min, count 3: 72, 65, 0
-        val stream = hex("0003357c0564001e4800410000")
+        val stream = hex("0003357c0564001e484100")
         val out = FcHealthDecode.decodeByteHistory(stream)
         assertNotNull(out)
         assertEquals(2, out!!.size)
