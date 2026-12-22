@@ -15,6 +15,7 @@ import id.o11.protocol.FcTime
 import id.o11.protocol.Frame
 import id.o11.protocol.UserProfile
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -81,8 +82,14 @@ class DeviceManager(
     }
 
     private fun log(line: String) {
+        android.util.Log.d("O11Fc", line)
         _message.value = line
         _logs.update { (it + line).takeLast(160) }
+    }
+
+    private fun hex(bytes: ByteArray, max: Int = Int.MAX_VALUE): String {
+        val shown = bytes.take(max).joinToString(" ") { "%02x".format(it) }
+        return if (bytes.size > max) "$shown …" else shown
     }
 
     fun clearLog() {
@@ -102,27 +109,33 @@ class DeviceManager(
             when (val ev = healthAssembler.onPacket(packet)) {
                 is FcHealth.Assembler.Event.Started -> {
                     _healthSyncActive.value = true
-                    log("← cmd5/key7 mulai (tipe ${_healthType.value ?: "?"})")
+                    log("← cmd5/key7 mulai (tipe ${_healthType.value ?: "?"}) · ${hex(packet.payload)}")
                 }
                 is FcHealth.Assembler.Event.Chunk -> {
                     log("← cmd5/key48 chunk ${ev.size} B")
                 }
                 is FcHealth.Assembler.Event.Complete -> {
                     _healthSyncActive.value = false
-                    log("← cmd5/key8 selesai total ${ev.total} B · ${if (ev.ok) "lengkap" else "tidak cocok"}")
+                    val preview = hex(ev.data, 160)
+                    log("← cmd5/key8 selesai tipe ${_healthType.value ?: "?"} total ${ev.total} B · ${if (ev.ok) "lengkap" else "tidak cocok"} · $preview")
+                    if (ev.data.size > 160) log("← data lengkap: ${hex(ev.data)}")
                     runCatching { sendPacket(FcHealth.syncAck(ev.ok), "ack kesehatan") }
                         .onFailure { log("Gagal kirim ack kesehatan: ${it.message}") }
-                    // Payload decoding arrives once the health type-byte map is confirmed.
                 }
                 is FcHealth.Assembler.Event.Ignored -> {
-                    log("← cmd5/key${packet.keyId} ${packet.payload.size} B")
+                    log("← cmd5/key${packet.keyId} ${packet.payload.size} B · ${hex(packet.payload)}")
                 }
             }
             return
         }
-        val preview = packet.payload.take(20).joinToString(" ") { "%02x".format(it) }
+        val preview = hex(packet.payload, 20)
         val suffix = if (packet.payload.size > 20) " …" else ""
-        log("← cmd${packet.cmdId}/key${packet.keyId} ${packet.payload.size} B · $preview$suffix")
+        val line = "← cmd${packet.cmdId}/key${packet.keyId} ${packet.payload.size} B · $preview$suffix"
+        if (packet.cmdId == 5 && (packet.keyId == 34 || packet.keyId == 6)) {
+            log("← cmd5/key${packet.keyId} ${packet.payload.size} B · ${hex(packet.payload)}")
+        } else {
+            log(line)
+        }
     }
 
     private suspend fun sendPacket(packet: FcPacket, label: String) {
@@ -195,6 +208,29 @@ class DeviceManager(
     suspend fun sendHealthProbe(type: Int = 0) {
         _healthType.value = type
         probe("sync kesehatan type=$type") { FcHealth.syncRequest(type) }
+    }
+
+    /**
+     * One tap: request each historical health type (steps/sleep/HR/SpO2/BP/respiration/
+     * temperature/stress and measured HR/SpO2), waiting for the transfer to finish
+     * between requests, then today's running totals. Raw payloads go to Logcat tag O11Fc.
+     */
+    suspend fun sendHealthSweep() {
+        val types = listOf(1, 2, 3, 4, 5, 6, 17, 18, 131, 132)
+        for (type in types) {
+            sendHealthProbe(type)
+            delay(900)
+            var waited = 0
+            while (_healthSyncActive.value && waited < 4000) {
+                delay(200)
+                waited += 200
+            }
+            delay(200)
+        }
+        _healthType.value = null
+        probe("total hari ini") { FcHealth.todayTotalsRequest() }
+        delay(600)
+        probe("ukuran data") { FcHealth.syncSizeRequest() }
     }
 
     private fun pickTarget(candidates: List<DeviceCandidate>): DeviceCandidate {

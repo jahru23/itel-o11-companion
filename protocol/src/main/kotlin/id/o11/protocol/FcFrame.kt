@@ -246,6 +246,11 @@ object FcHealth {
     fun syncRequest(type: Int): FcPacket =
         FcPacket(cmdId = 5, keyId = 1, payload = byteArrayOf((type and 0xFF).toByte()))
 
+    /** 05/21 -> 05/22: today's running totals (steps/distance/calories). */
+    fun todayTotalsRequest(): FcPacket = FcPacket(cmdId = 5, keyId = 33)
+
+    fun syncSizeRequest(): FcPacket = FcPacket(cmdId = 5, keyId = 5)
+
     fun syncAck(ok: Boolean): FcPacket =
         FcPacket(cmdId = 5, keyId = 32, payload = byteArrayOf(if (ok) 0 else 1))
 
