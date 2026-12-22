@@ -1,18 +1,26 @@
 package id.o11.companion.device
 
+import id.o11.companion.health.HealthSummary
 import id.o11.protocol.BleTransport
 import id.o11.protocol.Command
 import id.o11.protocol.ConnectionState
 import id.o11.protocol.DeviceCandidate
 import id.o11.protocol.FcAuth
 import id.o11.protocol.FcFrame
+import id.o11.protocol.FcHealth
+import id.o11.protocol.FcOps
+import id.o11.protocol.FcPacket
 import id.o11.protocol.FcStreamParser
+import id.o11.protocol.FcTime
 import id.o11.protocol.Frame
+import id.o11.protocol.UserProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -30,8 +38,24 @@ class DeviceManager(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    /** Rolling packet log shown in the Diagnostik console. */
+    private val _logs = MutableStateFlow<List<String>>(emptyList())
+    val logs: StateFlow<List<String>> = _logs.asStateFlow()
+
     private val _deviceName = MutableStateFlow<String?>(null)
     val deviceName: StateFlow<String?> = _deviceName.asStateFlow()
+
+    private val _address = MutableStateFlow<String?>(null)
+    val address: StateFlow<String?> = _address.asStateFlow()
+
+    private val _health = MutableStateFlow(HealthSummary())
+    val health: StateFlow<HealthSummary> = _health.asStateFlow()
+
+    private val _healthSyncActive = MutableStateFlow(false)
+    val healthSyncActive: StateFlow<Boolean> = _healthSyncActive.asStateFlow()
+
+    private val _healthType = MutableStateFlow<Int?>(null)
+    private val healthAssembler = FcHealth.Assembler()
 
     /** Monotonic protocol sequence, mirroring Fc ProtocolQueue's counter. */
     private val fcSeq = AtomicInteger(0)
@@ -40,121 +64,137 @@ class DeviceManager(
     init {
         scope.launch {
             transport.incomingFrames.collect { frame ->
-                // Real dispatch table arrives with the phase0 protocol mapping.
-                _message.value = "Frame masuk: type=${frame.type} (${frame.payload.size} B)"
+                log("Frame masuk: type=${frame.type} (${frame.payload.size} B)")
             }
         }
         scope.launch {
             transport.rawIncoming.collect { bytes ->
-                val hex = bytes.joinToString(" ") { "%02x".format(it) }
-                _message.value = "Notify jam (${bytes.size} B): $hex"
                 for (packet in fcParser.feed(bytes)) {
-                    val payloadHex = packet.payload.joinToString(" ") { "%02x".format(it) }
-                    val tag = if (packet.matches(FcAuth.bindResponseMatcher())) " [bind response]" else ""
-                    _message.value =
-                        "Paket jam: cmd=${packet.cmdId} key=${packet.keyId} payload=${packet.payload.size}B$tag: $payloadHex"
-                    // Transport ACK (mirrors the watch's own ACK format: flags=0x10,
-                    // value field = packet seq). Stops the watch retransmitting.
-                    runCatching {
-                        transport.writeRaw(
-                            FcFrame.encodeAck(seq = packet.seq, success = false, value = packet.seq)
-                        )
-                    }
+                    handlePacket(packet)
                 }
                 for (ack in fcParser.acks) {
-                    _message.value = "ACK jam: success=${ack.success} value=${ack.value}"
+                    log("← ACK jam seq=${ack.value} success=${ack.success}")
                 }
                 fcParser.acks.clear()
             }
         }
     }
 
-    /** Phase-0 bind probe: send the observed bind-auth packet (cmd 3 / key 17). */
-    suspend fun sendBindAuth(userId: String = "10000") {
+    private fun log(line: String) {
+        _message.value = line
+        _logs.update { (it + line).takeLast(160) }
+    }
+
+    fun clearLog() {
+        _logs.value = emptyList()
+        _message.value = null
+    }
+
+    private suspend fun handlePacket(packet: FcPacket) {
+        // Transport ACK (mirrors the watch's own ACK format: flags=0x10,
+        // value field = packet seq). Stops the watch retransmitting.
+        runCatching {
+            transport.writeRaw(
+                FcFrame.encodeAck(seq = packet.seq, success = false, value = packet.seq)
+            )
+        }
+        if (packet.cmdId == 5) {
+            when (val ev = healthAssembler.onPacket(packet)) {
+                is FcHealth.Assembler.Event.Started -> {
+                    _healthSyncActive.value = true
+                    log("← cmd5/key7 mulai (tipe ${_healthType.value ?: "?"})")
+                }
+                is FcHealth.Assembler.Event.Chunk -> {
+                    log("← cmd5/key48 chunk ${ev.size} B")
+                }
+                is FcHealth.Assembler.Event.Complete -> {
+                    _healthSyncActive.value = false
+                    log("← cmd5/key8 selesai total ${ev.total} B · ${if (ev.ok) "lengkap" else "tidak cocok"}")
+                    runCatching { sendPacket(FcHealth.syncAck(ev.ok), "ack kesehatan") }
+                        .onFailure { log("Gagal kirim ack kesehatan: ${it.message}") }
+                    // Payload decoding arrives once the health type-byte map is confirmed.
+                }
+                is FcHealth.Assembler.Event.Ignored -> {
+                    log("← cmd5/key${packet.keyId} ${packet.payload.size} B")
+                }
+            }
+            return
+        }
+        val preview = packet.payload.take(20).joinToString(" ") { "%02x".format(it) }
+        val suffix = if (packet.payload.size > 20) " …" else ""
+        log("← cmd${packet.cmdId}/key${packet.keyId} ${packet.payload.size} B · $preview$suffix")
+    }
+
+    private suspend fun sendPacket(packet: FcPacket, label: String) {
+        val seq = fcSeq.getAndIncrement()
+        val wire = FcFrame.encode(packet, seq = seq)
+        transport.writeRaw(wire)
+        log("→ cmd${packet.cmdId}/key${packet.keyId} $label · seq=$seq")
+    }
+
+    private suspend fun probe(label: String, build: () -> FcPacket) {
         try {
-            val seq = fcSeq.getAndIncrement()
-            val wire = FcFrame.encode(FcAuth.bindRequest(userId), seq = seq)
-            _message.value = "Kirim bind auth seq=$seq (${wire.size} B)…"
-            transport.writeRaw(wire)
-            _message.value = "Bind auth terkirim (seq=$seq), menunggu respons jam…"
+            sendPacket(build(), label)
         } catch (e: Exception) {
-            _message.value = "Gagal kirim bind: ${e.message}"
+            log("Gagal kirim $label: ${e.message}")
         }
     }
 
     suspend fun scanAndConnect() {
         try {
-            _message.value = "Memindai jam di sekitar…"
+            log("Memindai jam di sekitar…")
             val candidates = transport.scanOnce()
             if (candidates.isEmpty()) {
-                _message.value = "Tidak ada perangkat BLE ditemukan. Dekatkan jam O11 ke HP."
+                log("Tidak ada perangkat BLE ditemukan. Dekatkan jam O11 ke HP.")
                 return
             }
             val target = pickTarget(candidates)
-            _message.value = "Menghubungkan ke ${target.name ?: target.address}…"
+            log("Menghubungkan ke ${target.name ?: target.address}…")
             transport.connect(target)
-            _deviceName.value = target.name ?: target.address
-            _message.value = "Terhubung ke ${target.name ?: target.address}"
+            _deviceName.value = target.name ?: "itel ISW-O11"
+            _address.value = target.address
+            log("Terhubung ke ${target.name ?: target.address}")
         } catch (e: Exception) {
-            _message.value = "Gagal: ${e.message}"
+            log("Gagal: ${e.message}")
         }
     }
 
     suspend fun disconnect() {
         runCatching { transport.disconnect() }
-        _message.value = "Terputus"
+        log("Terputus")
     }
 
     suspend fun pushNotification(pkg: String, title: String?, text: String?) {
-        val payload = listOf(pkg, title.orEmpty(), text.orEmpty())
-            .joinToString(separator = "|")
-            .toByteArray(Charsets.UTF_8)
-        transport.write(Frame(Command.NOTIFICATION_PUSH.typeCode, payload))
-    }
-
-    suspend fun sendBindEmpty() {
-        sendFcPacket(FcAuth.bindRequest(""), "bind-kosong")
-    }
-
-    suspend fun sendHealthProbe(type: Int = 0) {
-        sendFcPacket(id.o11.protocol.FcHealth.syncRequest(type), "sync kesehatan type=$type")
-    }
-
-    suspend fun sendTimeSync() {
-        val packet = id.o11.protocol.FcTime.timeSyncPacket(
-            System.currentTimeMillis(), java.time.ZoneId.systemDefault()
-        )
-        sendFcPacket(packet, "sinkron waktu")
-    }
-
-    suspend fun sendUserInfo() {
-        val profile = id.o11.protocol.UserProfile.sanitize(true, 20, 170f, 50f)
-        sendFcPacket(id.o11.protocol.FcOps.userInfoPacket(profile), "profil")
-    }
-
-    suspend fun sendLoginQuery() {
-        sendFcPacket(FcAuth.loginQuery(), "login query")
-    }
-
-    suspend fun sendLoginRequest(userId: String = "10000") {
-        sendFcPacket(FcAuth.loginRequest(userId), "login")
-    }
-
-    private suspend fun sendFcPacket(packet: id.o11.protocol.FcPacket, label: String) {
         try {
-            val seq = fcSeq.getAndIncrement()
-            val wire = FcFrame.encode(packet, seq = seq)
-            _message.value = "Kirim $label cmd=${packet.cmdId} key=${packet.keyId} seq=$seq…"
-            transport.writeRaw(wire)
-            _message.value = "$label terkirim (seq=$seq), menunggu respons jam…"
+            val payload = listOf(pkg, title.orEmpty(), text.orEmpty())
+                .joinToString(separator = "|")
+                .toByteArray(Charsets.UTF_8)
+            transport.write(Frame(Command.NOTIFICATION_PUSH.typeCode, payload))
+            log("→ notifikasi $pkg: ${title.orEmpty()} — ${text.orEmpty()}")
         } catch (e: Exception) {
-            _message.value = "Gagal kirim $label: ${e.message}"
+            log("Gagal kirim notifikasi: ${e.message}")
         }
     }
 
-    suspend fun syncTime() {
-        val payload = (System.currentTimeMillis() / 1000).toString().toByteArray(Charsets.US_ASCII)
-        transport.write(Frame(Command.SYNC_TIME.typeCode, payload))
+    suspend fun sendBindEmpty() = probe("bind kosong") { FcAuth.bindRequest("") }
+
+    suspend fun sendBindAuth(userId: String = "10000") = probe("bind $userId") { FcAuth.bindRequest(userId) }
+
+    suspend fun sendLoginQuery() = probe("login query") { FcAuth.loginQuery() }
+
+    suspend fun sendLoginRequest(userId: String = "10000") = probe("login $userId") { FcAuth.loginRequest(userId) }
+
+    suspend fun sendUserInfo() = probe("profil") {
+        FcOps.userInfoPacket(UserProfile.sanitize(true, 20, 170f, 50f))
+    }
+
+    suspend fun sendTimeSync() = probe("sinkron waktu") {
+        FcTime.timeSyncPacket(System.currentTimeMillis(), ZoneId.systemDefault())
+    }
+
+    suspend fun sendHealthProbe(type: Int = 0) {
+        _healthType.value = type
+        probe("sync kesehatan type=$type") { FcHealth.syncRequest(type) }
     }
 
     private fun pickTarget(candidates: List<DeviceCandidate>): DeviceCandidate {
