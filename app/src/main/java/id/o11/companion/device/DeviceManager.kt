@@ -6,20 +6,20 @@ import id.o11.companion.data.SyncPrefs
 import id.o11.companion.health.HealthSummary
 import id.o11.companion.health.HealthWriter
 import id.o11.protocol.BleTransport
-import id.o11.protocol.Command
 import id.o11.protocol.ConnectionState
 import id.o11.protocol.DeviceCandidate
 import id.o11.protocol.FcAuth
 import id.o11.protocol.FcBattery
 import id.o11.protocol.FcDeviceInfo
+import id.o11.protocol.FcFeature
 import id.o11.protocol.FcFrame
 import id.o11.protocol.FcHealth
 import id.o11.protocol.FcHealthDecode
+import id.o11.protocol.FcNotification
 import id.o11.protocol.FcOps
 import id.o11.protocol.FcPacket
 import id.o11.protocol.FcStreamParser
 import id.o11.protocol.FcTime
-import id.o11.protocol.Frame
 import id.o11.protocol.UserProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -441,16 +441,25 @@ class DeviceManager(
     }
 
     suspend fun pushNotification(pkg: String, title: String?, text: String?) {
+        if (connectionState.value != ConnectionState.CONNECTED) {
+            log("Belum terhubung — notifikasi tidak dikirim")
+            return
+        }
+        val type = FcNotification.typeForPackage(pkg)
+        val longFormat = _deviceInfo.value?.supports(FcFeature.LONG_NOTIFICATION) == true
+        val name = title.orEmpty().ifBlank { "O11" }
+        val body = text.orEmpty()
         try {
-            val payload = listOf(pkg, title.orEmpty(), text.orEmpty())
-                .joinToString(separator = "|")
-                .toByteArray(Charsets.UTF_8)
-            transport.write(Frame(Command.NOTIFICATION_PUSH.typeCode, payload))
-            log("→ notifikasi $pkg: ${title.orEmpty()} — ${text.orEmpty()}")
+            sendPacket(
+                FcNotification.packet(type, name, body, longFormat),
+                "notifikasi $pkg (type=$type, long=$longFormat)",
+            )
         } catch (e: Exception) {
             log("Gagal kirim notifikasi: ${e.message}")
         }
     }
+
+    suspend fun findWatch() = probe("cari jam") { FcOps.findWatchRequest() }
 
     suspend fun sendBindEmpty() = probe("bind kosong") { FcAuth.bindRequest("") }
 

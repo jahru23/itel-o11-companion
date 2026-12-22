@@ -202,6 +202,60 @@ class FcFrameTest {
     }
 
     @Test
+    fun notificationPacketShortAndLong() {
+        assertEquals(FcNotification.TYPE_WHATSAPP, FcNotification.typeForPackage("com.whatsapp"))
+        assertEquals(FcNotification.TYPE_WHATSAPP, FcNotification.typeForPackage("com.whatsapp.w4b"))
+        assertEquals(FcNotification.TYPE_TELEGRAM, FcNotification.typeForPackage("org.telegram.messenger"))
+        assertEquals(FcNotification.TYPE_GMAIL, FcNotification.typeForPackage("com.google.android.gm"))
+        assertEquals(FcNotification.TYPE_SMS, FcNotification.typeForPackage("com.google.android.apps.messaging"))
+        assertEquals(FcNotification.TYPE_SMS, FcNotification.typeForPackage("id.unknown.app"))
+
+        val longPkt = FcNotification.packet(
+            type = FcNotification.TYPE_WHATSAPP,
+            title = "Budi",
+            content = "Halo!",
+            longFormat = true,
+        )
+        assertEquals(4, longPkt.cmdId)
+        assertEquals(12, longPkt.keyId)
+        assertArrayEquals(
+            byteArrayOf(4, 'B'.code.toByte(), 'u'.code.toByte(), 'd'.code.toByte(), 'i'.code.toByte(), 0, 5, 'H'.code.toByte(), 'a'.code.toByte(), 'l'.code.toByte(), 'o'.code.toByte(), '!'.code.toByte()),
+            longPkt.payload,
+        )
+
+        val shortPkt = FcNotification.packet(
+            type = FcNotification.TYPE_SMS,
+            title = "SMS",
+            content = "Hi",
+            longFormat = false,
+        )
+        assertEquals(4, shortPkt.cmdId)
+        assertEquals(4, shortPkt.keyId)
+        assertEquals(24, shortPkt.payload.size)
+        assertEquals("SMS" + " ".repeat(17), String(shortPkt.payload.copyOfRange(0, 20), Charsets.UTF_8))
+        assertEquals(0, shortPkt.payload[20].toInt())
+        assertEquals(2, shortPkt.payload[21].toInt())
+        assertEquals("Hi", String(shortPkt.payload.copyOfRange(22, 24), Charsets.UTF_8))
+
+        // Multi-byte UTF-8 boundary: "a😀" is 1 + 4 = 5 bytes; cutting at 3 must keep only "a".
+        assertArrayEquals("a".toByteArray(Charsets.UTF_8), FcNotification.utf8Prefix("a😀", 3))
+        assertArrayEquals("a😀".toByteArray(Charsets.UTF_8), FcNotification.utf8Prefix("a😀", 5))
+    }
+
+    @Test
+    fun findWatchRequests() {
+        val find = FcOps.findWatchRequest()
+        assertEquals(2, find.cmdId)
+        assertEquals(59, find.keyId)
+        assertEquals(0, find.payload.size)
+
+        val stop = FcOps.stopFindWatchRequest()
+        assertEquals(2, stop.cmdId)
+        assertEquals(224, stop.keyId)
+        assertEquals(0, stop.payload.size)
+    }
+
+    @Test
     fun corruptedPayloadDropped() {
         val wire = FcFrame.encode(FcPacket(1, 1, byteArrayOf(1, 2, 3)), seq = 0)
         wire[wire.size - 1] = (wire[wire.size - 1].toInt() xor 0xFF).toByte()

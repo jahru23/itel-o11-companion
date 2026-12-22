@@ -215,8 +215,10 @@ object FcFeature {
     const val BLOOD_PRESSURE_EXTRA_BYTE: Int = 21
     const val MEASURED_HISTORY: Int = 22
     const val STEP_DISTANCE_AND_CALORIES: Int = 259
+    const val LONG_NOTIFICATION: Int = 267
     const val TIMED_SLEEP: Int = 268
     const val EVENING_SLEEP_DAY: Int = 522
+    const val STOP_FIND_DEVICE: Int = 537
     const val STEP_ACTIVE_MINUTES: Int = 539
     const val HEART_RATE_LIST: Int = 540
     const val EXTRA_FIRMWARE: Int = 552
@@ -272,7 +274,9 @@ object FcOps {
     const val KEY_BATTERY_REPLY: Int = 0x1C
     const val KEY_CONFIG_REQUEST: Int = 0x20
     const val KEY_CONFIG_REPLY: Int = 0x21
+    const val KEY_FIND_DEVICE: Int = 59
     const val KEY_DEVICE_MESSAGE: Int = 0xCA
+    const val KEY_STOP_FIND_DEVICE: Int = 224
 
     private const val SUB_TLV_DEVICE_INFO: Int = 0x11
     private const val DEVICE_INFO_MIN_LEN: Int = 38
@@ -280,6 +284,12 @@ object FcOps {
 
     /** cmd 2 / key 27: request current battery state. */
     fun batteryRequest(): FcPacket = FcPacket(cmdId = CMD_SETTINGS, keyId = KEY_BATTERY_REQUEST)
+
+    /** cmd 2 / key 59: vibrate/ring the watch to locate it. */
+    fun findWatchRequest(): FcPacket = FcPacket(cmdId = CMD_SETTINGS, keyId = KEY_FIND_DEVICE)
+
+    /** cmd 2 / key 224: stop find-watch alert if supported (feature 537). */
+    fun stopFindWatchRequest(): FcPacket = FcPacket(cmdId = CMD_SETTINGS, keyId = KEY_STOP_FIND_DEVICE)
 
     /** cmd 2 / key 32 (0x20): request device info and configuration blocks. */
     fun configRequest(): FcPacket = FcPacket(cmdId = CMD_SETTINGS, keyId = KEY_CONFIG_REQUEST)
@@ -365,6 +375,78 @@ object FcOps {
             (((weight10 % 10) or (weight2 shl 5)) and 0xFF).toByte(),
         )
         return FcPacket(cmdId = 2, keyId = 5, payload = payload)
+    }
+}
+
+/** Notification push packet builder (cmd 4, key = notification type). */
+object FcNotification {
+    const val CMD_NOTIFICATION: Int = 4
+
+    const val TYPE_SMS: Int = 4
+    const val TYPE_FACEBOOK: Int = 7
+    const val TYPE_TWITTER: Int = 8
+    const val TYPE_INSTAGRAM: Int = 10
+    const val TYPE_WHATSAPP: Int = 12
+    const val TYPE_LINE: Int = 13
+    const val TYPE_MESSENGER: Int = 14
+    const val TYPE_EMAIL: Int = 17
+    const val TYPE_TELEGRAM: Int = 18
+    const val TYPE_YOUTUBE: Int = 34
+    const val TYPE_GMAIL: Int = 38
+    const val TYPE_OUTLOOK: Int = 39
+
+    fun typeForPackage(packageName: String): Int = when (packageName) {
+        "com.whatsapp", "com.whatsapp.w4b" -> TYPE_WHATSAPP
+        "org.telegram.messenger", "org.telegram.messenger.web" -> TYPE_TELEGRAM
+        "com.google.android.apps.messaging", "com.android.mms" -> TYPE_SMS
+        "com.google.android.gm" -> TYPE_GMAIL
+        "com.microsoft.office.outlook" -> TYPE_OUTLOOK
+        "com.instagram.android" -> TYPE_INSTAGRAM
+        "com.facebook.orca" -> TYPE_MESSENGER
+        "com.facebook.katana" -> TYPE_FACEBOOK
+        "com.twitter.android", "com.x.android" -> TYPE_TWITTER
+        "jp.naver.line.android" -> TYPE_LINE
+        "com.google.android.youtube" -> TYPE_YOUTUBE
+        else -> TYPE_SMS
+    }
+
+    /** Truncate [text] to at most [maxBytes] UTF-8 bytes without splitting code points. */
+    fun utf8Prefix(text: String, maxBytes: Int): ByteArray {
+        if (maxBytes <= 0 || text.isEmpty()) return ByteArray(0)
+        val raw = text.toByteArray(Charsets.UTF_8)
+        if (raw.size <= maxBytes) return raw
+        var end = maxBytes
+        while (end > 0 && (raw[end].toInt() and 0xC0) == 0x80) {
+            end--
+        }
+        return raw.copyOfRange(0, end)
+    }
+
+    fun packet(type: Int, title: String, content: String, longFormat: Boolean): FcPacket {
+        val payload = if (longFormat) {
+            val nameBytes = utf8Prefix(title, 64)
+            val contentBytes = utf8Prefix(content, (240 - nameBytes.size).coerceAtLeast(0))
+            ByteArray(nameBytes.size + 3 + contentBytes.size).also { out ->
+                out[0] = nameBytes.size.toByte()
+                nameBytes.copyInto(out, 1)
+                out[nameBytes.size + 1] = ((contentBytes.size shr 8) and 0xFF).toByte()
+                out[nameBytes.size + 2] = (contentBytes.size and 0xFF).toByte()
+                contentBytes.copyInto(out, nameBytes.size + 3)
+            }
+        } else {
+            val nameBytes = utf8Prefix(title, 20)
+            val contentBytes = utf8Prefix(content, 221)
+            ByteArray(22 + contentBytes.size).also { out ->
+                nameBytes.copyInto(out, 0)
+                for (i in nameBytes.size until 20) {
+                    out[i] = ' '.code.toByte()
+                }
+                out[20] = ((contentBytes.size shr 8) and 0xFF).toByte()
+                out[21] = (contentBytes.size and 0xFF).toByte()
+                contentBytes.copyInto(out, 22)
+            }
+        }
+        return FcPacket(cmdId = CMD_NOTIFICATION, keyId = type, payload = payload)
     }
 }
 

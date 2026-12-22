@@ -34,6 +34,7 @@ import id.o11.companion.ui.screens.NotifikasiScreen
 import id.o11.companion.ui.screens.PengaturanScreen
 import id.o11.companion.ui.screens.PerangkatScreen
 import id.o11.companion.ui.theme.O11
+import id.o11.protocol.ConnectionState
 import kotlinx.coroutines.launch
 
 @Composable
@@ -137,7 +138,13 @@ fun O11App() {
                     onOpenHealth = { tab = Tab.KESEHATAN },
                     onSyncHealth = { scope.launch { manager.sendHealthSweep() } },
                     onSyncTime = { scope.launch { manager.sendTimeSync() } },
-                    onFindWatch = startScan,
+                    onFindWatch = {
+                        if (manager.connectionState.value == ConnectionState.CONNECTED) {
+                            scope.launch { manager.findWatch() }
+                        } else {
+                            startScan()
+                        }
+                    },
                     onOpenNotifications = { tab = Tab.NOTIFIKASI },
                     onOpenProfile = { tab = Tab.PENGATURAN },
                 )
