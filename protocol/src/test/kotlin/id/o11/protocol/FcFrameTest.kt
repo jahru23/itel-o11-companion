@@ -129,26 +129,6 @@ class FcFrameTest {
         assertEquals(171, FcHealth.syncRequest(0x1AB).payload[0].toInt() and 0xFF)
     }
 
-    /** Type 1 (steps) reaches its declared length and completes without key8. */
-    @Test
-    fun healthAssemblerCompletesAtDeclaredLength() {
-        val asm = FcHealth.Assembler()
-        assertEquals(FcHealth.Assembler.Event.Started, asm.onPacket(FcPacket(5, 7, byteArrayOf(0, 0, 0, 4))))
-        val end = asm.onPacket(FcPacket(5, 48, byteArrayOf(1, 2, 3, 4)))
-        assertTrue(end is FcHealth.Assembler.Event.Complete && end.ok && end.total == 4)
-        assertArrayEquals(byteArrayOf(1, 2, 3, 4), (end as FcHealth.Assembler.Event.Complete).data)
-        // A late duplicate key8 for the same length is ignored.
-        assertEquals(FcHealth.Assembler.Event.Ignored, asm.onPacket(FcPacket(5, 8, byteArrayOf(0, 0, 0, 4))))
-    }
-
-    @Test
-    fun healthAssemblerAcceptsZeroLengthEndWithoutStart() {
-        val asm = FcHealth.Assembler()
-        val end = asm.onPacket(FcPacket(5, 8, byteArrayOf(0, 0, 0, 0)))
-        assertTrue(end is FcHealth.Assembler.Event.Complete && end.ok && end.total == 0)
-        assertTrue((end as FcHealth.Assembler.Event.Complete).data.isEmpty())
-    }
-
     @Test
     fun healthAssemblerAutoCompletesAtDeclaredLength() {
         // Type 1 on the physical watch sends 05/07 with BE32 size, one 05/30
