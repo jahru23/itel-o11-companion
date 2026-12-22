@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,7 +23,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.health.connect.client.PermissionController
 import id.o11.companion.di.AppServices
+import id.o11.companion.health.HealthWriter
 import id.o11.companion.service.DeviceForegroundService
 import id.o11.companion.ui.screens.BerandaScreen
 import id.o11.companion.ui.screens.DiagnostikScreen
@@ -43,6 +46,20 @@ fun O11App() {
     var tab by rememberSaveable { mutableStateOf(Tab.BERANDA) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var pendingScan by remember { mutableStateOf(false) }
+    var hcGranted by remember { mutableStateOf(false) }
+
+    val hcPermissionLauncher = rememberLauncherForActivityResult(
+        PermissionController.createRequestPermissionResultContract()
+    ) { granted ->
+        hcGranted = granted.containsAll(HealthWriter.REQUIRED_PERMISSIONS)
+    }
+
+    LaunchedEffect(tab) {
+        if (tab == Tab.KESEHATAN) {
+            val granted = runCatching { HealthWriter.grantedPermissions(context) }.getOrDefault(emptySet())
+            hcGranted = granted.containsAll(HealthWriter.REQUIRED_PERMISSIONS)
+        }
+    }
 
     val blePermissions = remember {
         if (Build.VERSION.SDK_INT >= 31) {
@@ -131,7 +148,13 @@ fun O11App() {
                     onOpenDiagnostics = { showDiagnostics = true },
                 )
 
-                Tab.KESEHATAN -> KesehatanScreen(onOpenHealthConnect = openHealthConnect)
+                Tab.KESEHATAN -> KesehatanScreen(
+                    hcGranted = hcGranted,
+                    onRequestHealthPermissions = {
+                        hcPermissionLauncher.launch(HealthWriter.REQUIRED_PERMISSIONS)
+                    },
+                    onOpenHealthConnect = openHealthConnect,
+                )
 
                 Tab.NOTIFIKASI -> NotifikasiScreen(
                     onOpenSettings = openNotificationAccess,

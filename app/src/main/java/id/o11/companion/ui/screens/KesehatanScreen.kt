@@ -46,7 +46,11 @@ import id.o11.companion.ui.theme.O11Type
 private const val STEP_GOAL = 8000L
 
 @Composable
-fun KesehatanScreen(onOpenHealthConnect: () -> Unit) {
+fun KesehatanScreen(
+    hcGranted: Boolean,
+    onRequestHealthPermissions: () -> Unit,
+    onOpenHealthConnect: () -> Unit,
+) {
     val manager = AppServices.deviceManager
     val prefs = AppServices.syncPrefs
     val context = LocalContext.current
@@ -202,8 +206,23 @@ fun KesehatanScreen(onOpenHealthConnect: () -> Unit) {
         Spacer(Modifier.height(16.dp))
 
         // Health Connect card
+        val hcTitle = when {
+            !hcAvailable -> "Health Connect belum terpasang"
+            !hcGranted -> "Izin Health Connect belum aktif"
+            else -> "Health Connect terhubung"
+        }
+        val hcSubtitle = when {
+            !hcAvailable -> "Pasang Health Connect dari Play Store"
+            !hcGranted -> "Ketuk untuk beri izin tulis data kesehatan"
+            else -> "Izin tulis aktif · ketuk untuk pengaturan"
+        }
+        val hcClick = when {
+            !hcAvailable -> onOpenHealthConnect
+            !hcGranted -> onRequestHealthPermissions
+            else -> onOpenHealthConnect
+        }
         O11Card(
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClick = onOpenHealthConnect),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClick = hcClick),
             radius = 24.dp,
             color = O11.MintCard,
             bordered = false,
@@ -221,13 +240,13 @@ fun KesehatanScreen(onOpenHealthConnect: () -> Unit) {
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = if (hcAvailable) "Health Connect siap" else "Health Connect belum terpasang",
+                        text = hcTitle,
                         style = O11Type.CardTitle,
                         color = O11.Ink,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = if (autoSync) "Sinkron otomatis setiap 15 menit" else "Sinkron otomatis nonaktif",
+                        text = hcSubtitle,
                         style = O11Type.Label,
                         color = O11.Muted,
                     )

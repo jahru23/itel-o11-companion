@@ -250,13 +250,18 @@ class DeviceManager(
         val start = today.atStartOfDay(zone).toInstant()
         val end = Instant.now()
         val clientId = "o11-steps-$today"
-        val written = runCatching {
+        val result = runCatching {
             HealthWriter.writeSteps(appContext, steps, start, end, clientId)
-        }.onFailure { log("Health Connect gagal: ${it.message}") }.getOrDefault(false)
-        if (written) {
-            log("✓ Health Connect: $steps langkah ditulis ($clientId)")
-        } else {
-            log("Health Connect: belum tersedia / izin belum diberikan")
+        }.onFailure {
+            log("Health Connect gagal (${it.javaClass.simpleName}): ${it.message}")
+        }.getOrNull() ?: return
+        when (result) {
+            HealthWriter.WriteResult.WRITTEN ->
+                log("✓ Health Connect: $steps langkah ditulis ($clientId)")
+            HealthWriter.WriteResult.UNAVAILABLE ->
+                log("Health Connect: belum terpasang / tidak tersedia")
+            HealthWriter.WriteResult.PERMISSION_MISSING ->
+                log("Health Connect: izin tulis langkah belum diberikan (buka tab Kesehatan)")
         }
     }
 
