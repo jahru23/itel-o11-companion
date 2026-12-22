@@ -64,7 +64,7 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
     private val writeMutex = Mutex()
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var gatt: BluetoothGatt? = null
+    @Volatile private var gatt: BluetoothGatt? = null
     private var writeCharacteristic: BluetoothGattCharacteristic? = null
     private var mtu: Int = 23
     private var connectContinuation: CancellableContinuation<Unit>? = null
@@ -171,6 +171,13 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
     }
 
     override suspend fun connect(candidate: DeviceCandidate) {
+        // Only one GATT client per watch: a second connect while one is open
+        // makes Android deliver every notification once per client (4x with
+        // four taps on Pindai), corrupting the Fc stream parser.
+        gatt?.let { old ->
+            runCatching { old.disconnect(); old.close() }
+        }
+        gatt = null
         val btAdapter = adapter ?: throw IllegalStateException("Bluetooth unavailable")
         val serviceUuid = BleConfig.SERVICE_UUID
         val writeUuid = BleConfig.WRITE_CHARACTERISTIC_UUID
@@ -245,26 +252,36 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
+        private fun isCurrent(g: BluetoothGatt): Boolean {
+            if (gatt !== g) {
+                runCatching { g.close() }
+                return false
+            }
+            return true
+        }
+
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            if (!isCurrent(g)) return
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 _state.value = ConnectionState.CONNECTING
                 g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 endOp()
                 writeCharacteristic = null
-                g.close()
-                if (gatt === g) gatt = null
-                _state.value = ConnectionState.DISCONNECTED
+                gatt = null
                 connectContinuation?.let {
                     if (it.isActive) it.resumeWithException(
                         IllegalStateException("Disconnected during connect (status=$status)")
                     )
                 }
                 connectContinuation = null
+                _state.value = ConnectionState.DISCONNECTED
+                g.close()
             }
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (!isCurrent(g)) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 _state.value = ConnectionState.ERROR
                 connectContinuation?.let {
@@ -317,6 +334,7 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
             val probe = object : Runnable {
                 var attempts: Int = 0
                 override fun run() {
+                    if (gatt !== g) return
                     val ok = runCatching {
                         val nameChar = g.getService(
                             java.util.UUID.fromString("00001800-0000-1000-8000-00805f9b34fb")
@@ -342,6 +360,7 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtuValue: Int, status: Int) {
+            if (!isCurrent(g)) return
             if (status == BluetoothGatt.GATT_SUCCESS) mtu = mtuValue
             endOp()
         }
@@ -351,6 +370,7 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
             descriptor: BluetoothGattDescriptor,
             status: Int,
         ) {
+            if (!isCurrent(g)) return
             Log.i("O11Transport", "descriptorWrite ${descriptor.uuid} status=$status")
             endOp()
         }
@@ -360,6 +380,7 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
             characteristic: BluetoothGattCharacteristic,
             status: Int,
         ) {
+            if (!isCurrent(g)) return
             Log.i("O11Transport", "charWrite ${characteristic.uuid} status=$status")
             endOp()
         }
@@ -370,6 +391,7 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
             value: ByteArray,
             status: Int,
         ) {
+            if (!isCurrent(g)) return
             endOp()
             val hex = value.joinToString(" ") { "%02x".format(it) }
             val text = value.toString(Charsets.UTF_8).filter { it.code in 32..126 }
@@ -397,6 +419,7 @@ class AndroidBleTransport(private val context: Context) : BleTransport {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
+            if (!isCurrent(g)) return
             val hex = value.joinToString(" ") { "%02x".format(it) }
             Log.i("O11Transport", "NOTIFY ${characteristic.uuid}: $hex")
             _raw.tryEmit(value.copyOf())

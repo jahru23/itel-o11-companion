@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -61,6 +63,7 @@ class DeviceManager(
     /** Monotonic protocol sequence, mirroring Fc ProtocolQueue's counter. */
     private val fcSeq = AtomicInteger(0)
     private val fcParser = FcStreamParser()
+    private val connectMutex = Mutex()
 
     init {
         scope.launch {
@@ -153,13 +156,21 @@ class DeviceManager(
         }
     }
 
-    suspend fun scanAndConnect() {
+    suspend fun scanAndConnect() = connectMutex.withLock {
+        val current = connectionState.value
+        if (current == ConnectionState.CONNECTED ||
+            current == ConnectionState.CONNECTING ||
+            current == ConnectionState.PRE_CONNECTING
+        ) {
+            log("Sudah terhubung / sedang menyambung")
+            return@withLock
+        }
         try {
             log("Memindai jam di sekitar…")
             val candidates = transport.scanOnce()
             if (candidates.isEmpty()) {
                 log("Tidak ada perangkat BLE ditemukan. Dekatkan jam O11 ke HP.")
-                return
+                return@withLock
             }
             val target = pickTarget(candidates)
             log("Menghubungkan ke ${target.name ?: target.address}…")
@@ -172,7 +183,7 @@ class DeviceManager(
         }
     }
 
-    suspend fun disconnect() {
+    suspend fun disconnect() = connectMutex.withLock {
         runCatching { transport.disconnect() }
         log("Terputus")
     }
@@ -219,13 +230,13 @@ class DeviceManager(
         val types = listOf(1, 2, 3, 4, 5, 6, 17, 18, 131, 132)
         for (type in types) {
             sendHealthProbe(type)
-            delay(900)
+            delay(500)
             var waited = 0
-            while (_healthSyncActive.value && waited < 4000) {
+            while (_healthSyncActive.value && waited < 8000) {
                 delay(200)
                 waited += 200
             }
-            delay(200)
+            delay(250)
         }
         _healthType.value = null
         probe("total hari ini") { FcHealth.todayTotalsRequest() }
