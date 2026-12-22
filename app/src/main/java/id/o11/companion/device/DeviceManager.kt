@@ -1,6 +1,9 @@
 package id.o11.companion.device
 
+import android.content.Context
+import id.o11.companion.data.SyncPrefs
 import id.o11.companion.health.HealthSummary
+import id.o11.companion.health.HealthWriter
 import id.o11.protocol.BleTransport
 import id.o11.protocol.Command
 import id.o11.protocol.ConnectionState
@@ -8,6 +11,7 @@ import id.o11.protocol.DeviceCandidate
 import id.o11.protocol.FcAuth
 import id.o11.protocol.FcFrame
 import id.o11.protocol.FcHealth
+import id.o11.protocol.FcHealthDecode
 import id.o11.protocol.FcOps
 import id.o11.protocol.FcPacket
 import id.o11.protocol.FcStreamParser
@@ -19,10 +23,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -34,6 +42,8 @@ import java.util.concurrent.atomic.AtomicInteger
 class DeviceManager(
     private val transport: BleTransport,
     private val scope: CoroutineScope,
+    private val appContext: Context,
+    private val prefs: SyncPrefs,
 ) {
     val connectionState: StateFlow<ConnectionState> = transport.state
     val discoveredServices: StateFlow<List<String>> = transport.discoveredServices
@@ -59,6 +69,7 @@ class DeviceManager(
 
     private val _healthType = MutableStateFlow<Int?>(null)
     private val healthAssembler = FcHealth.Assembler()
+    private val healthCompletions = MutableStateFlow(0)
 
     /** Monotonic protocol sequence, mirroring Fc ProtocolQueue's counter. */
     private val fcSeq = AtomicInteger(0)
@@ -120,14 +131,21 @@ class DeviceManager(
                 }
                 is FcHealth.Assembler.Event.Complete -> {
                     _healthSyncActive.value = false
+                    val type = _healthType.value
                     val preview = hex(ev.data, 160)
-                    log("← cmd5/key8 selesai tipe ${_healthType.value ?: "?"} total ${ev.total} B · ${if (ev.ok) "lengkap" else "tidak cocok"} · $preview")
+                    log("← cmd5 selesai tipe ${type ?: "?"} total ${ev.total} B · ${if (ev.ok) "lengkap" else "tidak cocok"} · $preview")
                     if (ev.data.size > 160) log("← data lengkap: ${hex(ev.data)}")
+                    if (ev.ok) {
+                        runCatching { applyHealthPayload(type, ev.data) }
+                            .onFailure { log("Decode kesehatan gagal (tipe $type): ${it.message}") }
+                    }
                     runCatching { sendPacket(FcHealth.syncAck(ev.ok), "ack kesehatan") }
                         .onFailure { log("Gagal kirim ack kesehatan: ${it.message}") }
+                    healthCompletions.update { it + 1 }
                 }
                 is FcHealth.Assembler.Event.Ignored -> {
                     log("← cmd5/key${packet.keyId} ${packet.payload.size} B · ${hex(packet.payload)}")
+                    if (packet.keyId == 34) handleTodayTotals(packet.payload)
                 }
             }
             return
@@ -135,10 +153,110 @@ class DeviceManager(
         val preview = hex(packet.payload, 20)
         val suffix = if (packet.payload.size > 20) " …" else ""
         val line = "← cmd${packet.cmdId}/key${packet.keyId} ${packet.payload.size} B · $preview$suffix"
-        if (packet.cmdId == 5 && (packet.keyId == 34 || packet.keyId == 6)) {
-            log("← cmd5/key${packet.keyId} ${packet.payload.size} B · ${hex(packet.payload)}")
+        log(line)
+    }
+
+    private fun applyHealthPayload(type: Int?, data: ByteArray) {
+        when (type) {
+            1 -> {
+                val records = FcHealthDecode.decodeStepHistory(data)
+                if (records == null) {
+                    log("✗ Langkah: payload tidak bisa didecode (${data.size} B)")
+                } else if (records.isEmpty()) {
+                    log("Langkah: tidak ada record")
+                } else {
+                    val latestDay = records.maxOf { it.epochDay }
+                    val daySteps = records.filter { it.epochDay == latestDay }.sumOf { it.steps.toLong() }
+                    _health.update { it.copy(steps = daySteps) }
+                    log("✓ Langkah: ${records.size} record, hari terakhir $daySteps langkah")
+                }
+            }
+            2 -> {
+                val slots = FcHealthDecode.decodeSleepSlots(data)
+                if (slots == null) {
+                    log("✗ Tidur: payload tidak bisa didecode (${data.size} B)")
+                } else {
+                    val minutes = FcHealthDecode.sleepMinutesLatestNight(slots)
+                    if (minutes != null) {
+                        _health.update { it.copy(sleepMinutes = minutes) }
+                        log("✓ Tidur: $minutes menit (${slots.size} slot)")
+                    } else {
+                        log("Tidur: tidak ada slot tidur")
+                    }
+                }
+            }
+            3 -> {
+                val bpm = FcHealthDecode.decodeByteHistory(data)?.maxByOrNull { it.order }?.value
+                if (bpm != null) {
+                    _health.update { it.copy(heartRateBpm = bpm) }
+                    log("✓ Detak jantung: $bpm bpm")
+                } else {
+                    log("Detak jantung: tidak ada data")
+                }
+            }
+            4 -> {
+                val percent = FcHealthDecode.decodeByteHistory(data)?.maxByOrNull { it.order }?.value
+                if (percent != null) {
+                    _health.update { it.copy(spo2Percent = percent) }
+                    log("✓ SpO₂: $percent%")
+                } else {
+                    log("SpO₂: tidak ada data")
+                }
+            }
+            131 -> {
+                val bpm = FcHealthDecode.decodeMeasuredHistory(data)?.maxByOrNull { it.order }?.value
+                if (bpm != null) {
+                    _health.update { it.copy(heartRateBpm = bpm) }
+                    log("✓ Detak jantung terukur: $bpm bpm")
+                } else {
+                    log("Detak jantung terukur: tidak ada data")
+                }
+            }
+            132 -> {
+                val percent = FcHealthDecode.decodeMeasuredHistory(data)?.maxByOrNull { it.order }?.value
+                if (percent != null) {
+                    _health.update { it.copy(spo2Percent = percent) }
+                    log("✓ SpO₂ terukur: $percent%")
+                } else {
+                    log("SpO₂ terukur: tidak ada data")
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun handleTodayTotals(payload: ByteArray) {
+        val totals = FcHealthDecode.decodeTodayTotals(payload)
+        if (totals == null) {
+            log("Total hari ini tidak bisa didecode (${payload.size} B)")
+            return
+        }
+        _health.update { it.copy(steps = totals.steps) }
+        log(
+            "✓ Total hari ini: ${totals.steps} langkah · ${totals.distanceMeters} m · " +
+                "${totals.caloriesMilli / 1000.0} kkal" +
+                (totals.activeMinutes?.let { " · $it mnt aktif" } ?: "")
+        )
+        writeStepsToHealthConnect(totals.steps)
+    }
+
+    private suspend fun writeStepsToHealthConnect(steps: Long) {
+        if (steps <= 0L) {
+            log("Health Connect: langkah 0, tidak ditulis")
+            return
+        }
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val start = today.atStartOfDay(zone).toInstant()
+        val end = Instant.now()
+        val clientId = "o11-steps-$today"
+        val written = runCatching {
+            HealthWriter.writeSteps(appContext, steps, start, end, clientId)
+        }.onFailure { log("Health Connect gagal: ${it.message}") }.getOrDefault(false)
+        if (written) {
+            log("✓ Health Connect: $steps langkah ditulis ($clientId)")
         } else {
-            log(line)
+            log("Health Connect: belum tersedia / izin belum diberikan")
         }
     }
 
@@ -223,34 +341,64 @@ class DeviceManager(
     }
 
     /**
-     * One tap: request each historical health type (steps/sleep/HR/SpO2/BP/respiration/
-     * temperature/stress and measured HR/SpO2), waiting for the transfer to finish
-     * between requests, then today's running totals. Raw payloads go to Logcat tag O11Fc.
+     * One tap: request each historical health type and wait for its stream to
+     * complete before the next request (the watch cannot handle overlapping
+     * syncs). Type 6 (respiration) is skipped because this watch floods 05/30
+     * chunks with zeros and never closes that stream. Raw payloads go to
+     * Logcat tag O11Fc.
      */
     suspend fun sendHealthSweep() {
         if (!sweepRunning.compareAndSet(false, true)) {
             log("Sync kesehatan masih berjalan")
             return
         }
-        try {
-        val types = listOf(1, 2, 3, 4, 5, 6, 17, 18, 131, 132)
-        for (type in types) {
-            sendHealthProbe(type)
-            delay(500)
-            var waited = 0
-            while (_healthSyncActive.value && waited < 8000) {
-                delay(200)
-                waited += 200
-            }
-            delay(250)
+        if (connectionState.value != ConnectionState.CONNECTED) {
+            sweepRunning.set(false)
+            log("Belum terhubung — sync kesehatan dibatalkan")
+            return
         }
-        _healthType.value = null
-        probe("total hari ini") { FcHealth.todayTotalsRequest() }
-        delay(600)
-        probe("ukuran data") { FcHealth.syncSizeRequest() }
+        try {
+            val types = listOf(1, 2, 3, 4, 5, 17, 18, 131, 132)
+            for (type in types) {
+                requestHealthType(type)
+            }
+            _healthType.value = null
+            healthAssembler.reset()
+            probe("total hari ini") { FcHealth.todayTotalsRequest() }
+            delay(1200)
+            probe("ukuran data") { FcHealth.syncSizeRequest() }
+            delay(500)
+            runCatching { prefs.markSynced() }
+                .onFailure { log("Gagal menyimpan waktu sync: ${it.message}") }
         } finally {
+            _healthType.value = null
+            _healthSyncActive.value = false
             sweepRunning.set(false)
         }
+    }
+
+    private suspend fun requestHealthType(type: Int) {
+        val before = healthCompletions.value
+        healthAssembler.reset()
+        _healthSyncActive.value = false
+        _healthType.value = type
+        try {
+            sendPacket(FcHealth.syncRequest(type), "sync kesehatan type=$type")
+        } catch (e: Exception) {
+            log("Gagal kirim sync kesehatan type=$type: ${e.message}")
+            _healthType.value = null
+            return
+        }
+        val done = withTimeoutOrNull(6000L) {
+            healthCompletions.first { it != before }
+        }
+        if (done == null) {
+            log("Timeout sync kesehatan tipe $type")
+            healthAssembler.reset()
+            _healthSyncActive.value = false
+        }
+        _healthType.value = null
+        delay(150)
     }
 
     private fun pickTarget(candidates: List<DeviceCandidate>): DeviceCandidate {

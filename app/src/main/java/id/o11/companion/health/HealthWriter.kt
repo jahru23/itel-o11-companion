@@ -5,7 +5,7 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.records.StepsRecord
 import java.time.Instant
-import java.time.ZoneOffset
+import java.time.ZoneId
 
 /**
  * Health Connect writes. Every record carries a stable [Metadata.clientRecordId]
@@ -25,14 +25,15 @@ object HealthWriter {
     ): Boolean {
         if (!isAvailable(context)) return false
         val client = HealthConnectClient.getOrCreate(context)
+        val zone = ZoneId.systemDefault()
         client.insertRecords(
             listOf(
                 StepsRecord(
                     count = count,
                     startTime = start,
                     endTime = end,
-                    startZoneOffset = ZoneOffset.UTC,
-                    endZoneOffset = ZoneOffset.UTC,
+                    startZoneOffset = zone.rules.getOffset(start),
+                    endZoneOffset = zone.rules.getOffset(end),
                     metadata = Metadata.unknownRecordingMethodWithId(clientRecordId),
                 )
             )

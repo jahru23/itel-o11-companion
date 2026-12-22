@@ -256,6 +256,8 @@ object FcHealth {
 
     class Assembler {
         private val chunks = mutableListOf<ByteArray>()
+        private var expected: Int? = null
+        private var lastAutoCompleted: Int? = null
 
         var started: Boolean = false
             private set
@@ -267,11 +269,20 @@ object FcHealth {
             data object Ignored : Event
         }
 
+        fun reset() {
+            chunks.clear()
+            expected = null
+            lastAutoCompleted = null
+            started = false
+        }
+
         fun onPacket(packet: FcPacket): Event {
             if (packet.cmdId != 5) return Event.Ignored
             return when (packet.keyId) {
                 7 -> {
                     started = true
+                    expected = if (packet.payload.size >= 4) u32(packet.payload) else null
+                    lastAutoCompleted = null
                     chunks.clear()
                     Event.Started
                 }
@@ -279,26 +290,53 @@ object FcHealth {
                     if (!started) return Event.Ignored
                     val payload = packet.payload.copyOf()
                     chunks += payload
-                    Event.Chunk(payload.size)
+                    val target = expected
+                    val received = chunks.sumOf { it.size }
+                    if (target != null && target > 0 && received >= target) {
+                        val joined = joinChunks()
+                        started = false
+                        expected = null
+                        lastAutoCompleted = target
+                        Event.Complete(ok = joined.size == target, total = target, data = joined)
+                    } else {
+                        Event.Chunk(payload.size)
+                    }
                 }
                 8 -> {
-                    if (!started || packet.payload.size != 4) return Event.Ignored
-                    val total = (packet.payload[0].toInt() and 0xFF shl 24) or
-                        (packet.payload[1].toInt() and 0xFF shl 16) or
-                        (packet.payload[2].toInt() and 0xFF shl 8) or
-                        (packet.payload[3].toInt() and 0xFF)
-                    val joined = ByteArray(chunks.sumOf { it.size })
-                    var off = 0
-                    for (c in chunks) {
-                        c.copyInto(joined, off)
-                        off += c.size
+                    if (packet.payload.size != 4) return Event.Ignored
+                    val total = u32(packet.payload)
+                    if (!started) {
+                        if (total == 0) {
+                            return Event.Complete(ok = true, total = 0, data = ByteArray(0))
+                        }
+                        if (lastAutoCompleted == total) return Event.Ignored
+                        return Event.Complete(ok = false, total = total, data = ByteArray(0))
                     }
+                    val joined = joinChunks()
                     started = false
+                    expected = null
+                    lastAutoCompleted = null
                     Event.Complete(ok = joined.size == total, total = total, data = joined)
                 }
                 else -> Event.Ignored
             }
         }
+
+        private fun joinChunks(): ByteArray {
+            val joined = ByteArray(chunks.sumOf { it.size })
+            var off = 0
+            for (c in chunks) {
+                c.copyInto(joined, off)
+                off += c.size
+            }
+            return joined
+        }
+
+        private fun u32(bytes: ByteArray): Int =
+            ((bytes[0].toInt() and 0xFF) shl 24) or
+                ((bytes[1].toInt() and 0xFF) shl 16) or
+                ((bytes[2].toInt() and 0xFF) shl 8) or
+                (bytes[3].toInt() and 0xFF)
     }
 }
 

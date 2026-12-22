@@ -23,7 +23,7 @@ object AppServices {
         val appContext = context.applicationContext
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         transport = AndroidBleTransport(appContext)
-        deviceManager = DeviceManager(transport, scope)
         syncPrefs = SyncPrefs(appContext)
+        deviceManager = DeviceManager(transport, scope, appContext, syncPrefs)
     }
 }

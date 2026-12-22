@@ -118,7 +118,7 @@ fun O11App() {
             when (tab) {
                 Tab.BERANDA -> BerandaScreen(
                     onOpenHealth = { tab = Tab.KESEHATAN },
-                    onSyncHealth = { scope.launch { manager.sendHealthProbe(0) } },
+                    onSyncHealth = { scope.launch { manager.sendHealthSweep() } },
                     onSyncTime = { scope.launch { manager.sendTimeSync() } },
                     onFindWatch = startScan,
                     onOpenNotifications = { tab = Tab.NOTIFIKASI },
