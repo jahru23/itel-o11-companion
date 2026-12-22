@@ -1,6 +1,7 @@
 package id.o11.companion.device
 
 import android.content.Context
+import androidx.health.connect.client.records.SleepSessionRecord
 import id.o11.companion.data.SyncPrefs
 import id.o11.companion.health.HealthSummary
 import id.o11.companion.health.HealthWriter
@@ -9,6 +10,7 @@ import id.o11.protocol.Command
 import id.o11.protocol.ConnectionState
 import id.o11.protocol.DeviceCandidate
 import id.o11.protocol.FcAuth
+import id.o11.protocol.FcBattery
 import id.o11.protocol.FcFrame
 import id.o11.protocol.FcHealth
 import id.o11.protocol.FcHealthDecode
@@ -63,6 +65,9 @@ class DeviceManager(
 
     private val _health = MutableStateFlow(HealthSummary())
     val health: StateFlow<HealthSummary> = _health.asStateFlow()
+
+    private val _battery = MutableStateFlow<FcBattery?>(null)
+    val battery: StateFlow<FcBattery?> = _battery.asStateFlow()
 
     private val _healthSyncActive = MutableStateFlow(false)
     val healthSyncActive: StateFlow<Boolean> = _healthSyncActive.asStateFlow()
@@ -150,13 +155,17 @@ class DeviceManager(
             }
             return
         }
+        FcOps.decodeBattery(packet)?.let { bat ->
+            _battery.value = bat
+            log("✓ Baterai: ${bat.percent}%${if (bat.charging) " (mengisi)" else ""}")
+        }
         val preview = hex(packet.payload, 20)
         val suffix = if (packet.payload.size > 20) " …" else ""
         val line = "← cmd${packet.cmdId}/key${packet.keyId} ${packet.payload.size} B · $preview$suffix"
         log(line)
     }
 
-    private fun applyHealthPayload(type: Int?, data: ByteArray) {
+    private suspend fun applyHealthPayload(type: Int?, data: ByteArray) {
         when (type) {
             1 -> {
                 val records = FcHealthDecode.decodeStepHistory(data)
@@ -180,43 +189,52 @@ class DeviceManager(
                     if (minutes != null) {
                         _health.update { it.copy(sleepMinutes = minutes) }
                         log("✓ Tidur: $minutes menit (${slots.size} slot)")
+                        writeSleepToHealthConnect(slots)
                     } else {
                         log("Tidur: tidak ada slot tidur")
                     }
                 }
             }
             3 -> {
-                val bpm = FcHealthDecode.decodeByteHistory(data)?.maxByOrNull { it.order }?.value
-                if (bpm != null) {
+                val readings = FcHealthDecode.decodeByteHistory(data)
+                val bpm = readings?.maxByOrNull { it.order }?.value
+                if (bpm != null && readings != null) {
                     _health.update { it.copy(heartRateBpm = bpm) }
-                    log("✓ Detak jantung: $bpm bpm")
+                    log("✓ Detak jantung: $bpm bpm (${readings.size} sampel)")
+                    writeHeartRateToHealthConnect(type, readings)
                 } else {
                     log("Detak jantung: tidak ada data")
                 }
             }
             4 -> {
-                val percent = FcHealthDecode.decodeByteHistory(data)?.maxByOrNull { it.order }?.value
-                if (percent != null) {
+                val readings = FcHealthDecode.decodeByteHistory(data)
+                val percent = readings?.maxByOrNull { it.order }?.value
+                if (percent != null && readings != null) {
                     _health.update { it.copy(spo2Percent = percent) }
-                    log("✓ SpO₂: $percent%")
+                    log("✓ SpO₂: $percent% (${readings.size} sampel)")
+                    writeSpo2ToHealthConnect(type, readings)
                 } else {
                     log("SpO₂: tidak ada data")
                 }
             }
             131 -> {
-                val bpm = FcHealthDecode.decodeMeasuredHistory(data)?.maxByOrNull { it.order }?.value
-                if (bpm != null) {
+                val readings = FcHealthDecode.decodeMeasuredHistory(data)
+                val bpm = readings?.maxByOrNull { it.order }?.value
+                if (bpm != null && readings != null) {
                     _health.update { it.copy(heartRateBpm = bpm) }
-                    log("✓ Detak jantung terukur: $bpm bpm")
+                    log("✓ Detak jantung terukur: $bpm bpm (${readings.size} sampel)")
+                    writeHeartRateToHealthConnect(type, readings)
                 } else {
                     log("Detak jantung terukur: tidak ada data")
                 }
             }
             132 -> {
-                val percent = FcHealthDecode.decodeMeasuredHistory(data)?.maxByOrNull { it.order }?.value
-                if (percent != null) {
+                val readings = FcHealthDecode.decodeMeasuredHistory(data)
+                val percent = readings?.maxByOrNull { it.order }?.value
+                if (percent != null && readings != null) {
                     _health.update { it.copy(spo2Percent = percent) }
-                    log("✓ SpO₂ terukur: $percent%")
+                    log("✓ SpO₂ terukur: $percent% (${readings.size} sampel)")
+                    writeSpo2ToHealthConnect(type, readings)
                 } else {
                     log("SpO₂ terukur: tidak ada data")
                 }
@@ -238,6 +256,24 @@ class DeviceManager(
                 (totals.activeMinutes?.let { " · $it mnt aktif" } ?: "")
         )
         writeStepsToHealthConnect(totals.steps)
+        if (totals.distanceMeters > 0L) {
+            writeDistanceToHealthConnect(totals.distanceMeters)
+        }
+        if (totals.caloriesMilli > 0L) {
+            writeCaloriesToHealthConnect(totals.caloriesMilli / 1000.0)
+        }
+    }
+
+    private fun logHealthWrite(label: String, result: HealthWriter.WriteResult?) {
+        if (result == null) return
+        when (result) {
+            HealthWriter.WriteResult.WRITTEN ->
+                log("✓ Health Connect: $label")
+            HealthWriter.WriteResult.UNAVAILABLE ->
+                log("Health Connect: belum terpasang / tidak tersedia")
+            HealthWriter.WriteResult.PERMISSION_MISSING ->
+                log("Health Connect: izin $label belum diberikan (buka tab Kesehatan)")
+        }
     }
 
     private suspend fun writeStepsToHealthConnect(steps: Long) {
@@ -254,15 +290,92 @@ class DeviceManager(
             HealthWriter.writeSteps(appContext, steps, start, end, clientId)
         }.onFailure {
             log("Health Connect gagal (${it.javaClass.simpleName}): ${it.message}")
-        }.getOrNull() ?: return
-        when (result) {
-            HealthWriter.WriteResult.WRITTEN ->
-                log("✓ Health Connect: $steps langkah ditulis ($clientId)")
-            HealthWriter.WriteResult.UNAVAILABLE ->
-                log("Health Connect: belum terpasang / tidak tersedia")
-            HealthWriter.WriteResult.PERMISSION_MISSING ->
-                log("Health Connect: izin tulis langkah belum diberikan (buka tab Kesehatan)")
+        }.getOrNull()
+        logHealthWrite("$steps langkah ditulis ($clientId)", result)
+    }
+
+    private suspend fun writeDistanceToHealthConnect(meters: Long) {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val start = today.atStartOfDay(zone).toInstant()
+        val end = Instant.now()
+        val clientId = "o11-dist-$today"
+        val result = runCatching {
+            HealthWriter.writeDistance(appContext, meters, start, end, clientId)
+        }.onFailure {
+            log("Health Connect jarak gagal (${it.javaClass.simpleName}): ${it.message}")
+        }.getOrNull()
+        logHealthWrite("$meters m jarak ditulis ($clientId)", result)
+    }
+
+    private suspend fun writeCaloriesToHealthConnect(kcal: Double) {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val start = today.atStartOfDay(zone).toInstant()
+        val end = Instant.now()
+        val clientId = "o11-cal-$today"
+        val result = runCatching {
+            HealthWriter.writeActiveCalories(appContext, kcal, start, end, clientId)
+        }.onFailure {
+            log("Health Connect kalori gagal (${it.javaClass.simpleName}): ${it.message}")
+        }.getOrNull()
+        logHealthWrite("$kcal kkal ditulis ($clientId)", result)
+    }
+
+    private suspend fun writeHeartRateToHealthConnect(type: Int, readings: List<id.o11.protocol.FcTimedValue>) {
+        val zone = ZoneId.systemDefault()
+        val byDay = readings.groupBy { it.epochDay }
+        for ((epochDay, list) in byDay) {
+            val day = LocalDate.ofEpochDay(epochDay)
+            val samples = list.map { r ->
+                day.atStartOfDay(zone).plusMinutes(r.minuteOfDay.toLong()).toInstant() to r.value.toLong()
+            }
+            val clientId = "o11-hr-$type-$day"
+            val result = runCatching {
+                HealthWriter.writeHeartRate(appContext, samples, clientId)
+            }.onFailure {
+                log("Health Connect HR gagal (${it.javaClass.simpleName}): ${it.message}")
+            }.getOrNull()
+            logHealthWrite("HR ${samples.size} sampel ditulis ($clientId)", result)
         }
+    }
+
+    private suspend fun writeSpo2ToHealthConnect(type: Int, readings: List<id.o11.protocol.FcTimedValue>) {
+        val zone = ZoneId.systemDefault()
+        val latest = readings.maxByOrNull { it.order } ?: return
+        val day = LocalDate.ofEpochDay(latest.epochDay)
+        val time = day.atStartOfDay(zone).plusMinutes(latest.minuteOfDay.toLong()).toInstant()
+        val clientId = "o11-spo2-$type-$day-${latest.minuteOfDay}"
+        val result = runCatching {
+            HealthWriter.writeOxygenSaturation(appContext, time, latest.value.toDouble(), clientId)
+        }.onFailure {
+            log("Health Connect SpO₂ gagal (${it.javaClass.simpleName}): ${it.message}")
+        }.getOrNull()
+        logHealthWrite("SpO₂ ${latest.value}% ditulis ($clientId)", result)
+    }
+
+    private suspend fun writeSleepToHealthConnect(slots: List<id.o11.protocol.FcSleepSlot>) {
+        val asleep = slots.filter { it.stage == 1 || it.stage == 2 || it.stage == 4 }
+        if (asleep.isEmpty()) return
+        val zone = ZoneId.systemDefault()
+        val lastDay = asleep.maxOf { it.epochDay }
+        val nightSlots = slots.filter { it.epochDay == lastDay }
+        if (nightSlots.isEmpty()) return
+        val stages = nightSlots.map { slot ->
+            val start = LocalDate.ofEpochDay(slot.epochDay).atStartOfDay(zone)
+                .plusMinutes(slot.minuteOfDay.toLong()).toInstant()
+            val end = start.plusSeconds(slot.intervalMinutes.toLong() * 60L)
+            SleepSessionRecord.Stage(start, end, HealthWriter.mapSleepStage(slot.stage))
+        }
+        val sessionStart = stages.minOf { it.startTime }
+        val sessionEnd = stages.maxOf { it.endTime }
+        val clientId = "o11-sleep-${LocalDate.ofEpochDay(lastDay)}"
+        val result = runCatching {
+            HealthWriter.writeSleepSession(appContext, sessionStart, sessionEnd, stages, clientId)
+        }.onFailure {
+            log("Health Connect tidur gagal (${it.javaClass.simpleName}): ${it.message}")
+        }.getOrNull()
+        logHealthWrite("tidur ${stages.size} tahap ditulis ($clientId)", result)
     }
 
     private suspend fun sendPacket(packet: FcPacket, label: String) {
@@ -302,6 +415,7 @@ class DeviceManager(
             _deviceName.value = target.name ?: "itel ISW-O11"
             _address.value = target.address
             log("Terhubung ke ${target.name ?: target.address}")
+            requestBattery()
         } catch (e: Exception) {
             log("Gagal: ${e.message}")
         }
@@ -336,6 +450,8 @@ class DeviceManager(
         FcOps.userInfoPacket(UserProfile.sanitize(true, 20, 170f, 50f))
     }
 
+    suspend fun requestBattery() = probe("baterai") { FcOps.batteryRequest() }
+
     suspend fun sendTimeSync() = probe("sinkron waktu") {
         FcTime.timeSyncPacket(System.currentTimeMillis(), ZoneId.systemDefault())
     }
@@ -363,6 +479,8 @@ class DeviceManager(
             return
         }
         try {
+            requestBattery()
+            delay(300)
             val types = listOf(1, 2, 3, 4, 5, 17, 18, 131, 132)
             for (type in types) {
                 requestHealthType(type)

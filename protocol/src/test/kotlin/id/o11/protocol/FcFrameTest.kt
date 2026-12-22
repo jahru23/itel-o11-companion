@@ -152,6 +152,25 @@ class FcFrameTest {
     }
 
     @Test
+    fun batteryRequestAndDecode() {
+        val req = FcOps.batteryRequest()
+        assertEquals(2, req.cmdId)
+        assertEquals(0x1B, req.keyId)
+        assertEquals(0, req.payload.size)
+
+        val reply = FcOps.decodeBattery(FcPacket(2, 0x1C, byteArrayOf(1, 0, 84)))
+        assertEquals(FcBattery(charging = true, batteryCount = 0, percent = 84), reply)
+
+        val msg = FcOps.decodeBattery(FcPacket(2, 0xCA, byteArrayOf(1, 0, 0, 2, 67)))
+        assertEquals(FcBattery(charging = false, batteryCount = 2, percent = 67), msg)
+
+        assertNull(FcOps.decodeBattery(FcPacket(2, 0xCA, byteArrayOf(2, 0, 0, 0, 50))))
+        assertNull(FcOps.decodeBattery(FcPacket(2, 0x1C, byteArrayOf(0, 1))))
+        assertNull(FcOps.decodeBattery(FcPacket(2, 0x1C, byteArrayOf(0, 1, 105))))
+        assertNull(FcOps.decodeBattery(FcPacket(5, 0x1C, byteArrayOf(0, 1, 50))))
+    }
+
+    @Test
     fun corruptedPayloadDropped() {
         val wire = FcFrame.encode(FcPacket(1, 1, byteArrayOf(1, 2, 3)), seq = 0)
         wire[wire.size - 1] = (wire[wire.size - 1].toInt() xor 0xFF).toByte()

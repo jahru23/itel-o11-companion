@@ -60,6 +60,7 @@ fun BerandaScreen(
     val prefs = AppServices.syncPrefs
     val state by manager.connectionState.collectAsState()
     val deviceName by manager.deviceName.collectAsState()
+    val battery by manager.battery.collectAsState()
     val health by manager.health.collectAsState()
     val userName by prefs.userName.collectAsState(initial = SyncPrefs.DEFAULT_USER_NAME)
     val autoSync by prefs.autoSync.collectAsState(initial = true)
@@ -138,7 +139,7 @@ fun BerandaScreen(
                         }
                     }
                     StatusPill(
-                        text = "—%",
+                        text = battery?.let { if (it.charging) "⚡ ${it.percent}%" else "${it.percent}%" } ?: "—%",
                         bg = Color.White.copy(alpha = 0.14f),
                         fg = O11.Surface,
                         horizontalPadding = 14.dp,

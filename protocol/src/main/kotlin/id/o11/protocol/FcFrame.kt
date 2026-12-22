@@ -196,8 +196,50 @@ class FcStreamParser(
     }
 }
 
-/** Operation packet builders observed in FitCloudPro (`be.w` user info). */
+/** Battery status from cmd2/key28 (reply) or cmd2/key202 subtype 1 (unsolicited). */
+data class FcBattery(
+    val charging: Boolean,
+    val batteryCount: Int,
+    val percent: Int,
+)
+
+/** Operation packet builders observed in FitCloudPro (`be.w` user info, `device` battery). */
 object FcOps {
+    const val CMD_SETTINGS: Int = 2
+    const val KEY_BATTERY_REQUEST: Int = 0x1B
+    const val KEY_BATTERY_REPLY: Int = 0x1C
+    const val KEY_DEVICE_MESSAGE: Int = 0xCA
+
+    /** cmd 2 / key 27: request current battery state. */
+    fun batteryRequest(): FcPacket = FcPacket(cmdId = CMD_SETTINGS, keyId = KEY_BATTERY_REQUEST)
+
+    /** Decode cmd 2 / key 28 reply or cmd 2 / key 202 subtype 1 device message. */
+    fun decodeBattery(packet: FcPacket): FcBattery? {
+        if (packet.cmdId != CMD_SETTINGS) return null
+        val p = packet.payload
+        return when (packet.keyId) {
+            KEY_BATTERY_REPLY -> {
+                if (p.size < 3) return null
+                parseBattery(p, 0)
+            }
+            KEY_DEVICE_MESSAGE -> {
+                if (p.size < 5 || (p[0].toInt() and 0xFF) != 1) return null
+                parseBattery(p, 2)
+            }
+            else -> null
+        }
+    }
+
+    private fun parseBattery(bytes: ByteArray, offset: Int): FcBattery? {
+        val percent = bytes[offset + 2].toInt() and 0xFF
+        if (percent !in 0..100) return null
+        return FcBattery(
+            charging = (bytes[offset].toInt() and 0xFF) == 1,
+            batteryCount = bytes[offset + 1].toInt() and 0xFF,
+            percent = percent,
+        )
+    }
+
     /** cmd 2 / key 5: sex+age+height+weight packed bitfield (fire-and-forget). */
     fun userInfoPacket(profile: UserProfile): FcPacket {
         val p = UserProfile.sanitize(profile.sexMale, profile.ageYears, profile.heightCm, profile.weightKg)

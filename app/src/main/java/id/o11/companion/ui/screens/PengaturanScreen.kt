@@ -23,12 +23,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.o11.companion.data.SyncPrefs
 import id.o11.companion.di.AppServices
+import id.o11.companion.sync.HealthSyncScheduler
 import id.o11.companion.ui.IconChip
 import id.o11.companion.ui.O11Card
 import id.o11.companion.ui.O11Icons
@@ -44,6 +46,7 @@ fun PengaturanScreen(
     onForegroundServiceChange: (Boolean) -> Unit,
 ) {
     val prefs = AppServices.syncPrefs
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val autoSync by prefs.autoSync.collectAsState(initial = true)
     val syncOnConnect by prefs.syncOnConnect.collectAsState(initial = true)
@@ -110,7 +113,10 @@ fun PengaturanScreen(
                     title = "Sinkron otomatis",
                     subtitle = "Setiap 15 menit saat terhubung",
                     checked = autoSync,
-                    onCheckedChange = { value -> scope.launch { prefs.setAutoSync(value) } },
+                    onCheckedChange = { value ->
+                        scope.launch { prefs.setAutoSync(value) }
+                        HealthSyncScheduler.sync(context, value)
+                    },
                 )
                 RowDivider()
                 ToggleRow(
