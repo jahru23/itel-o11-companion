@@ -84,7 +84,7 @@ fun O11App() {
         runCatching { context.startActivity(intent) }.onFailure {
             runCatching {
                 context.startActivity(
-                    Intent(Intent.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:com.google.android.apps.healthdata"))
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:com.google.android.apps.healthdata"))
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
             }

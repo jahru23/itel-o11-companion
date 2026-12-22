@@ -42,6 +42,7 @@ import id.o11.companion.ui.formatDuration
 import id.o11.companion.ui.formatNumber
 import id.o11.companion.ui.formatRelative
 import id.o11.companion.ui.greeting
+import id.o11.companion.ui.todayLabel
 import id.o11.companion.ui.theme.O11
 import id.o11.companion.ui.theme.O11Type
 import id.o11.protocol.ConnectionState
