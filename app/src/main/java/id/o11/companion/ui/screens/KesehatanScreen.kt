@@ -192,14 +192,22 @@ fun KesehatanScreen(
                         )
                     }
                     Spacer(Modifier.height(12.dp))
+                    val stages = listOf(
+                        (health.sleepDeepMinutes ?: 0) to O11.Accent,
+                        (health.sleepLightMinutes ?: 0) to O11.SleepLight,
+                        (health.sleepRemMinutes ?: 0) to O11.SleepRem,
+                        (health.sleepAwakeMinutes ?: 0) to O11.AmberFill,
+                    ).filter { it.first > 0 }
+                    val stageTotal = stages.sumOf { it.first }
                     Row(
                         modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Box(Modifier.weight(0.27f).height(8.dp).background(O11.Accent))
-                        Box(Modifier.weight(0.44f).height(8.dp).background(O11.SleepLight))
-                        Box(Modifier.weight(0.20f).height(8.dp).background(O11.SleepRem))
-                        Box(Modifier.weight(0.09f).height(8.dp).background(O11.AmberFill))
+                        if (stageTotal > 0) {
+                            stages.forEach { (minutes, color) ->
+                                Box(Modifier.weight(minutes.toFloat()).height(8.dp).background(color))
+                            }
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -107,4 +107,16 @@ class FcHealthDecodeTest {
         val awakeOnly = listOf(FcSleepSlot(1, 60, 3, 5))
         assertNull(FcHealthDecode.sleepMinutesLatestNight(awakeOnly))
     }
+
+    @Test
+    fun latestNightKeepsMidnightCrossingAndDropsOlderCluster() {
+        val day = 20_000L
+        val old = FcSleepSlot(day - 1, 600, 2, 5)
+        val deep = FcSleepSlot(day, 23 * 60 + 55, 1, 5)
+        val light = FcSleepSlot(day + 1, 0, 2, 5)
+        val awake = FcSleepSlot(day + 1, 5, 3, 5)
+        val slots = listOf(old, deep, light, awake)
+        assertEquals(listOf(deep, light, awake), FcHealthDecode.latestNightSlots(slots))
+        assertEquals(10, FcHealthDecode.sleepMinutesLatestNight(slots))
+    }
 }

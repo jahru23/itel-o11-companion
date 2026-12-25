@@ -17,7 +17,7 @@ class HealthSyncWorker(
         if (!AppServices.syncPrefs.autoSync.first()) return Result.success()
         val manager = AppServices.deviceManager
         if (manager.connectionState.value != ConnectionState.CONNECTED) {
-            runCatching { manager.scanAndConnect() }
+            runCatching { manager.scanAndConnect(syncAfterConnect = false) }
         }
         if (manager.connectionState.value == ConnectionState.CONNECTED) {
             runCatching { manager.sendHealthSweep() }

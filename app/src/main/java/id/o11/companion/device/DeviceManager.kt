@@ -199,11 +199,24 @@ class DeviceManager(
                 if (slots == null) {
                     log("✗ Tidur: payload tidak bisa didecode (${data.size} B)")
                 } else {
+                    val night = FcHealthDecode.latestNightSlots(slots)
                     val minutes = FcHealthDecode.sleepMinutesLatestNight(slots)
                     if (minutes != null) {
-                        _health.update { it.copy(sleepMinutes = minutes) }
-                        log("✓ Tidur: $minutes menit (${slots.size} slot)")
-                        writeSleepToHealthConnect(slots)
+                        val deep = night.filter { it.stage == 1 }.sumOf { it.intervalMinutes }
+                        val light = night.filter { it.stage == 2 }.sumOf { it.intervalMinutes }
+                        val rem = night.filter { it.stage == 4 }.sumOf { it.intervalMinutes }
+                        val awake = night.filter { it.stage == 3 }.sumOf { it.intervalMinutes }
+                        _health.update {
+                            it.copy(
+                                sleepMinutes = minutes,
+                                sleepDeepMinutes = deep,
+                                sleepLightMinutes = light,
+                                sleepRemMinutes = rem,
+                                sleepAwakeMinutes = awake,
+                            )
+                        }
+                        log("✓ Tidur: $minutes menit (dalam $deep, ringan $light, REM $rem, terjaga $awake)")
+                        writeSleepToHealthConnect(night)
                     } else {
                         log("Tidur: tidak ada slot tidur")
                     }
@@ -375,13 +388,9 @@ class DeviceManager(
         logHealthWrite("SpO₂ ${latest.value}% ditulis ($clientId)", result)
     }
 
-    private suspend fun writeSleepToHealthConnect(slots: List<id.o11.protocol.FcSleepSlot>) {
-        val asleep = slots.filter { it.stage == 1 || it.stage == 2 || it.stage == 4 }
-        if (asleep.isEmpty()) return
-        val zone = ZoneId.systemDefault()
-        val lastDay = asleep.maxOf { it.epochDay }
-        val nightSlots = slots.filter { it.epochDay == lastDay }
+    private suspend fun writeSleepToHealthConnect(nightSlots: List<id.o11.protocol.FcSleepSlot>) {
         if (nightSlots.isEmpty()) return
+        val zone = ZoneId.systemDefault()
         val stages = nightSlots.map { slot ->
             val start = LocalDate.ofEpochDay(slot.epochDay).atStartOfDay(zone)
                 .plusMinutes(slot.minuteOfDay.toLong()).toInstant()
@@ -390,7 +399,8 @@ class DeviceManager(
         }
         val sessionStart = stages.minOf { it.startTime }
         val sessionEnd = stages.maxOf { it.endTime }
-        val clientId = "o11-sleep-${LocalDate.ofEpochDay(lastDay)}"
+        val firstDay = LocalDate.ofEpochDay(nightSlots.minOf { it.epochDay })
+        val clientId = "o11-sleep-$firstDay"
         val result = runCatching {
             HealthWriter.writeSleepSession(appContext, sessionStart, sessionEnd, stages, clientId)
         }.onFailure {
@@ -414,7 +424,7 @@ class DeviceManager(
         }
     }
 
-    suspend fun scanAndConnect() = withContext(Dispatchers.IO) {
+    suspend fun scanAndConnect(syncAfterConnect: Boolean = true) = withContext(Dispatchers.IO) {
         connectMutex.withLock {
             val current = connectionState.value
             if (current == ConnectionState.CONNECTED ||
@@ -437,11 +447,35 @@ class DeviceManager(
                 _deviceName.value = target.name ?: "itel ISW-O11"
                 _address.value = target.address
                 log("Terhubung ke ${target.name ?: target.address}")
-                requestBattery()
-                delay(200)
-                requestDeviceConfig()
+                runPostConnectSetup(syncAfterConnect)
             } catch (e: Exception) {
                 log("Gagal: ${e.message}")
+            }
+        }
+    }
+
+    /** Apply the user's connection preferences after the GATT link is up. */
+    private suspend fun runPostConnectSetup(syncAfterConnect: Boolean) {
+        val state = prefs.state.value
+        requestBattery()
+        delay(200)
+        requestDeviceConfig()
+        if (state.autoBind) {
+            delay(200)
+            sendBindEmpty()
+            delay(150)
+            sendBindAuth(state.userId)
+        }
+        if (state.autoLogin) {
+            delay(200)
+            sendLoginRequest(state.userId)
+        }
+        delay(150)
+        sendTimeSync()
+        if (syncAfterConnect && state.syncOnConnect) {
+            scope.launch {
+                delay(300)
+                sendHealthSweep()
             }
         }
     }

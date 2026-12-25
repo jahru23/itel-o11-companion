@@ -181,15 +181,38 @@ object FcHealthDecode {
     }
 
     /**
-     * Sleep slots that count as asleep (deep=1, light=2, REM=4), grouped into
-     * nights by the latest slot's date. Returns total minutes for the most
-     * recent night (or null when the stream has no sleep slots).
+     * The most recent sleep night as one contiguous cluster of valid stage
+     * slots (deep=1, light=2, awake=3, REM=4). Clusters are split by gaps
+     * longer than 3 hours so midnight-crossing sleep stays together.
+     */
+    fun latestNightSlots(slots: List<FcSleepSlot>): List<FcSleepSlot> {
+        val valid = slots.filter { it.stage in 1..4 }
+        if (valid.isEmpty()) return emptyList()
+        val sorted = valid.sortedBy { it.epochDay * 1440L + it.minuteOfDay }
+        val clusters = mutableListOf<MutableList<FcSleepSlot>>()
+        var current = mutableListOf(sorted.first())
+        for (slot in sorted.drop(1)) {
+            val prev = current.last()
+            val prevEnd = prev.epochDay * 1440L + prev.minuteOfDay + prev.intervalMinutes
+            val start = slot.epochDay * 1440L + slot.minuteOfDay
+            if (start - prevEnd > 180L) {
+                clusters += current
+                current = mutableListOf(slot)
+            } else {
+                current += slot
+            }
+        }
+        clusters += current
+        return clusters.last()
+    }
+    /**
+     * Sleep slots that count as asleep (deep=1, light=2, REM=4) in the most
+     * recent night. Returns total minutes (or null when there are no sleep slots).
      */
     fun sleepMinutesLatestNight(slots: List<FcSleepSlot>): Int? {
-        val asleep = slots.filter { it.stage == 1 || it.stage == 2 || it.stage == 4 }
+        val asleep = latestNightSlots(slots).filter { it.stage == 1 || it.stage == 2 || it.stage == 4 }
         if (asleep.isEmpty()) return null
-        val lastDay = asleep.maxOf { it.epochDay }
-        return asleep.filter { it.epochDay == lastDay }.sumOf { it.intervalMinutes }
+        return asleep.sumOf { it.intervalMinutes }
     }
 
     private fun timeAt(block: FcBlock, index: Int, interval: Int): Pair<Long, Int> {

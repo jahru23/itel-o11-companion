@@ -12,4 +12,8 @@ data class HealthSummary(
     val heartRateBpm: Int? = null,
     val spo2Percent: Int? = null,
     val sleepMinutes: Int? = null,
+    val sleepDeepMinutes: Int? = null,
+    val sleepLightMinutes: Int? = null,
+    val sleepRemMinutes: Int? = null,
+    val sleepAwakeMinutes: Int? = null,
 )
